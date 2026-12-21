@@ -52,7 +52,7 @@ const state = {
   receipts: [],
   items: [],
   budgets: {},
-  insight: "month", // month | rent | rides | groceries | houseware | shopping | pharmacy | vendors
+  insight: "month", // month | rent | rides | restaurants | groceries | houseware | shopping | pharmacy | vendors
   receiptsView: "list", // list | photos | inbox
   inbox: [],
   mail: null,          // the Outlook connection: { account, connected_at, last_checked, last_error }
@@ -1134,12 +1134,13 @@ function stackedBars(trend, keys, colorOf, label) {
 
 function renderInsights() {
   let html = header("Insights");
-  html += `<div class="seg-tabs five">${[["month", "This month"], ["rent", "Rent"], ["rides", "Uber &amp; Lyft"], ["groceries", "Groceries"], ["houseware", "Home"], ["shopping", "Shopping"], ["pharmacy", "Pharmacy &amp; Doctors"], ["vendors", "Stores"]].map(([k, t]) =>
+  html += `<div class="seg-tabs five">${[["month", "This month"], ["rent", "Rent"], ["rides", "Uber &amp; Lyft"], ["restaurants", "Restaurants"], ["groceries", "Groceries"], ["houseware", "Home"], ["shopping", "Shopping"], ["pharmacy", "Pharmacy &amp; Doctors"], ["vendors", "Stores"]].map(([k, t]) =>
     `<button class="${state.insight === k ? "on" : ""}" data-action="insight" data-insight="${k}">${t}</button>`).join("")}</div>`;
   if (state.insight === "vendors") return html + renderVendors();
   if (state.insight === "month") return html + renderMonthInsights();
   if (state.insight === "rent") return html + renderRentInsights();
   if (state.insight === "rides") return html + renderRideInsights();
+  if (state.insight === "restaurants") return html + renderRestaurantInsights();
   const cat = { houseware: "houseware", shopping: "shopping", clothing: "shopping", pharmacy: "pharmacy" }[state.insight] || "grocery";
   return html + renderItemInsights(cat);
 }
@@ -1379,6 +1380,112 @@ function renderRideInsights() {
     const trip = r.trip_id ? tripOf(r.trip_id) : null;
     return `<button class="row ride-row" data-action="open" data-id="${esc(r.id)}"><span><i class="swatch" style="background:${RIDE_COLORS[rideOf(r)]}"></i><b>${rideOf(r)}</b>
       <div class="small muted" style="margin-left:18px">${fmtShort(fromDay(r.date))}${isReturnRow(r) ? " · refund" : ""}${trip ? ` · <span class="trip-tag">${icon("luggage")}${esc(trip.name || "Trip")}</span>` : ""}</div></span>
+      <span class="num">${money(r.total)}</span></button>`;
+  }).join("")}${inPeriod.length > 40 ? `<p class="small muted">Showing the newest 40 of ${inPeriod.length}.</p>` : ""}</div>`;
+  return html;
+}
+
+// ── Insights: restaurants and food delivery
+
+const placeOf = (r) => {
+  if (categoryOf(r) === "delivery") {
+    const m = String(r.notes || "").match(/^Order from (.+)$/m);
+    return m ? m[1].trim() : storeName(r);
+  }
+  return storeName(r);
+};
+const EAT_COLORS = { restaurant: "var(--orange)", delivery: "var(--teal)" };
+
+function renderRestaurantInsights() {
+  const now = new Date();
+  const p = state.insightPeriod;
+  const { from, label } = periodRange(p);
+  const all = state.receipts.filter((r) => ["restaurant", "delivery"].includes(categoryOf(r)));
+  const sum = (rs) => rs.reduce((a, r) => a + Number(r.total || 0), 0);
+  const count = (rs) => rs.filter((r) => !isReturnRow(r)).length;
+  const month = all.filter((r) => sameMonth(fromDay(r.date), now));
+  const year = all.filter((r) => fromDay(r.date).getFullYear() === now.getFullYear());
+  const inPeriod = all.filter((r) => fromDay(r.date) >= from).sort(byNewest);
+  const pTotal = sum(inPeriod), pCount = count(inPeriod);
+  let html = `<div class="tiles">
+    <div class="tile"><span>This month</span><b>${money(sum(month))}</b></div>
+    <div class="tile"><span>Meals this month</span><b>${count(month)}</b></div>
+    <div class="tile"><span>Avg meal (${p === "month" ? "this month" : p === "ytd" ? now.getFullYear() : "all time"})</span><b>${money(pCount ? pTotal / pCount : 0)}</b></div>
+    <div class="tile"><span>${now.getFullYear()} to date</span><b>${money(sum(year))}</b></div>
+  </div>`;
+  html += `<div class="chips">${[["month", "This month"], ["ytd", "Year to date"], ["all", "All time"]].map(([k, t]) =>
+    `<button class="chip ${p === k ? "on" : ""}" data-action="insight-period" data-period="${k}">${t}</button>`).join("")}</div>`;
+  if (!inPeriod.length) {
+    return html + `<div class="card empty">${icon("food")}<h3>No restaurant meals ${label}</h3>
+      <p class="muted small">Scan a restaurant receipt, or forward an Uber Eats or DoorDash email, and it shows up here.</p></div>`;
+  }
+
+  // Eating out vs delivery
+  html += `<div class="card"><h2>Eating out vs delivery</h2>${["restaurant", "delivery"].map((c) => {
+    const rs = inPeriod.filter((r) => categoryOf(r) === c);
+    const t = sum(rs), n = count(rs);
+    const pct = pTotal > 0 ? Math.max(0, (t / pTotal) * 100) : 0;
+    return `<div class="cat-row"><div class="row"><span class="cat-name" style="color:${EAT_COLORS[c]}">${icon(CATEGORIES[c].icon)}${c === "restaurant" ? "At restaurants" : "Food delivery"}</span>
+      <span class="num"><b>${money(t)}</b> <span class="muted small">${Math.round(pct)}%</span></span></div>
+      <div class="bar thin"><i style="width:${pct}%;background:${EAT_COLORS[c]}"></i></div>
+      <div class="small muted">${n} ${n === 1 ? "meal" : "meals"}${n ? ` · avg ${money(t / n)}` : ""}</div></div>`;
+  }).join("")}</div>`;
+
+  // Last 6 months
+  const trend = [];
+  for (let k = 5; k >= 0; k--) {
+    const m = addMonths(startOfMonth(now), -k);
+    const rs = all.filter((r) => sameMonth(fromDay(r.date), m));
+    trend.push({ month: m, parts: { restaurant: Math.max(0, sum(rs.filter((r) => categoryOf(r) === "restaurant"))), delivery: Math.max(0, sum(rs.filter((r) => categoryOf(r) === "delivery"))) } });
+  }
+  html += `<div class="card"><h2>Last 6 months</h2>${stackedBars(trend, ["restaurant", "delivery"], (k) => EAT_COLORS[k], "Restaurant and delivery spending over six months")}
+    <div class="legend"><span><i style="background:var(--orange)"></i>At restaurants</span><span><i style="background:var(--teal)"></i>Food delivery</span></div></div>`;
+
+  // Favorite places
+  const places = new Map();
+  for (const r of inPeriod) {
+    const k = placeOf(r);
+    const cur = places.get(k) || { name: k, total: 0, visits: 0, last: r.date, delivery: 0 };
+    cur.total += Number(r.total || 0);
+    if (!isReturnRow(r)) { cur.visits++; if (categoryOf(r) === "delivery") cur.delivery++; }
+    if (r.date > cur.last) cur.last = r.date;
+    places.set(k, cur);
+  }
+  // One place, however the receipt spells it ("Chipotle" and "Chipotle Mexican Grill").
+  const list = [...places.values()].sort((a, b) => a.name.length - b.name.length);
+  const merged = [];
+  for (const v of list) {
+    const lower = v.name.toLowerCase();
+    const into = merged.find((m) => lower === m.name.toLowerCase() || lower.startsWith(`${m.name.toLowerCase()} `));
+    if (into) { into.total += v.total; into.visits += v.visits; into.delivery += v.delivery; if (v.last > into.last) into.last = v.last; }
+    else merged.push({ ...v });
+  }
+  const top = merged.sort((a, b) => b.total - a.total).slice(0, 10);
+  html += `<div class="card"><h2>Favorite places</h2>${top.map((v) => {
+    const pct = pTotal > 0 ? Math.max(0, (v.total / pTotal) * 100) : 0;
+    const how = v.delivery === v.visits ? " · delivered" : v.delivery ? ` · ${v.delivery} delivered` : "";
+    return `<div style="margin-bottom:12px"><div class="row"><span><b>${esc(v.name)}</b></span><span class="num"><b>${money(v.total)}</b></span></div>
+      <div class="bar thin"><i style="width:${pct}%;background:var(--orange)"></i></div>
+      <div class="small muted">${v.visits} ${v.visits === 1 ? "visit" : "visits"} · avg ${money(v.visits ? v.total / v.visits : 0)}${how} · last ${fmtShort(fromDay(v.last))}</div></div>`;
+  }).join("")}</div>`;
+
+  // Which days you eat out
+  const days = [0, 0, 0, 0, 0, 0, 0], dayN = [0, 0, 0, 0, 0, 0, 0];
+  for (const r of inPeriod) { if (isReturnRow(r)) continue; const d = fromDay(r.date).getDay(); days[d] += Number(r.total || 0); dayN[d]++; }
+  const order = [1, 2, 3, 4, 5, 6, 0];
+  const mx = Math.max(...days, 1);
+  const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const busiest = order.reduce((a, d) => (dayN[d] > dayN[a] || (dayN[d] === dayN[a] && days[d] > days[a]) ? d : a), order[0]);
+  html += `<div class="card"><h2>Which days you eat out</h2><div class="day-bars">${order.map((d) =>
+    `<div class="day-bar"><div class="col"><i style="height:${Math.round((days[d] / mx) * 100)}%"></i></div><span>${names[d]}</span><b>${dayN[d] || ""}</b></div>`).join("")}</div>
+    ${dayN[busiest] ? `<p class="small muted" style="margin:8px 0 0">${["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"][busiest]} are your busiest: ${dayN[busiest]} ${dayN[busiest] === 1 ? "meal" : "meals"}, ${money(days[busiest])}. The number under each day is how many meals.</p>` : ""}</div>`;
+
+  // Meals
+  html += `<div class="card"><h2>Meals</h2>${inPeriod.slice(0, 40).map((r) => {
+    const c = categoryOf(r);
+    const trip = r.trip_id ? tripOf(r.trip_id) : null;
+    return `<button class="row ride-row" data-action="open" data-id="${esc(r.id)}"><span><i class="swatch" style="background:${EAT_COLORS[c]}"></i><b>${esc(placeOf(r))}</b>
+      <div class="small muted" style="margin-left:18px">${fmtShort(fromDay(r.date))}${c === "delivery" ? ` · ${esc(storeName(r))}` : ""}${isReturnRow(r) ? " · refund" : ""}${r.added_by ? ` · ${esc(r.added_by)}` : ""}${trip ? ` · <span class="trip-tag">${icon("luggage")}${esc(trip.name || "Trip")}</span>` : ""}</div></span>
       <span class="num">${money(r.total)}</span></button>`;
   }).join("")}${inPeriod.length > 40 ? `<p class="small muted">Showing the newest 40 of ${inPeriod.length}.</p>` : ""}</div>`;
   return html;
