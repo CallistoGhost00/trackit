@@ -1,15 +1,28 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
 import { CONFIG } from "./config.js";
 import { CURRENCIES, isSupported, symbolFor, formatIn, detectCurrency, rateToUSD } from "./currency.js";
-import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName } from "./parser.js";
+import { HOME_KINDS, HOME_KEYS, homeTotals, isPepco, isRentStatement, parsePepco, parseRentStatement } from "./home.js";
+import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName, mostlyShopping, travelKind, LIQUOR_STORE } from "./parser.js";
+import { clean, riskyDocument } from "./privacy.js";
+import { readReturn, findPurchase, confidentMatch, matchItems, sameStore } from "./returns.js";
 
 // ─────────────────────────────────────────────────────────────
 // Setup
 // ─────────────────────────────────────────────────────────────
 
-const LIST_COLUMNS = "id,merchant,date,total,tax,category,notes,image_path,added_by,created_at,currency,original_total,original_tax,exchange_rate";
-const ITEM_COLUMNS = "id,receipt_id,description,quantity,total_price,original_price,item_type";
-const ITEMIZED = new Set(["grocery", "houseware"]);
+const BASE_LIST_COLUMNS = "id,merchant,date,total,tax,category,notes,image_path,added_by,created_at,currency,original_total,original_tax,exchange_rate";
+const BASE_ITEM_COLUMNS = "id,receipt_id,description,quantity,total_price,original_price,item_type";
+// Columns added by later setup files: returns.sql and trips.sql. If one hasn't been run yet, the app
+// carries on without that feature instead of failing.
+const EXTRA = { returns: { list: ["is_return", "return_of"], items: ["return_of_item"] }, trips: { list: ["trip_id", "trip_kind"], items: [] } };
+const have = { returns: true, trips: true };
+let LIST_COLUMNS = "", ITEM_COLUMNS = "";
+function setColumns() {
+  LIST_COLUMNS = [BASE_LIST_COLUMNS, ...Object.keys(EXTRA).filter((k) => have[k]).flatMap((k) => EXTRA[k].list)].join(",");
+  ITEM_COLUMNS = [BASE_ITEM_COLUMNS, ...Object.keys(EXTRA).filter((k) => have[k]).flatMap((k) => EXTRA[k].items)].join(",");
+}
+setColumns();
+const ITEMIZED = new Set(["grocery", "houseware", "shopping", "pharmacy", "travel"]);
 
 const CATEGORIES = {
   grocery: { title: "Groceries", icon: "cart", color: "var(--green)" },
@@ -17,6 +30,9 @@ const CATEGORIES = {
   delivery: { title: "Food Delivery", icon: "scooter", color: "var(--teal)" },
   gas: { title: "Gas", icon: "fuel", color: "var(--amber)" },
   houseware: { title: "Houseware", icon: "home", color: "var(--purple)" },
+  shopping: { title: "Shopping", icon: "shirt", color: "var(--pink)" },
+  pharmacy: { title: "Pharmacy & Doctors", icon: "pill", color: "var(--red)" },
+  travel: { title: "Travel", icon: "plane", color: "var(--sky)" },
   other: { title: "Other", icon: "bag", color: "var(--blue)" },
 };
 const CATEGORY_KEYS = Object.keys(CATEGORIES);
@@ -43,6 +59,12 @@ const state = {
   insightPeriod: "ytd",
   vendorFilter: "all",
   tab: "overview",
+  homeBills: [],
+  homeMonth: startOfMonth(new Date()),
+  homeError: null,
+  returnsReady: true,   // false until returns.sql has been run in Supabase
+  trips: [],
+  tripsError: null,
   month: startOfMonth(new Date()),
   search: "",
   filter: "all",
@@ -105,7 +127,10 @@ function byNewest(a, b) {
 }
 
 function storeName(r) { return r.merchant?.trim() || "Unknown store"; }
-function categoryOf(r) { return CATEGORIES[r.category] ? r.category : "other"; }
+function categoryOf(r) {
+  if (r.category === "clothing") return "shopping";   // the earlier name
+  return CATEGORIES[r.category] ? r.category : "other";
+}
 function typeInfo(category, key) {
   const types = typesFor(category) || FOOD_GROUPS;
   return types[key] || types.other;
@@ -143,6 +168,23 @@ const ICONS = {
   message: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
   share: '<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m16 6-4-4-4 4"/><path d="M12 2v13"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h8"/><path d="M8 17h5"/>',
+  shirt: '<path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  plane: '<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>',
+  bed: '<path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/>',
+  gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/><path d="M7.5 8a2.5 2.5 0 0 1 0-5A4.8 8 0 0 1 12 8a4.8 8 0 0 1 4.5-5 2.5 2.5 0 0 1 0 5"/>',
+  wine: '<path d="M8 22h8"/><path d="M7 10h10"/><path d="M12 15v7"/><path d="M12 15a5 5 0 0 0 5-5c0-2-.5-4-2-8H9c-1.5 4-2 6-2 8a5 5 0 0 0 5 5Z"/>',
+  pill: '<path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/>',
+  ticket: '<path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  luggage: '<path d="M6 20a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2"/><path d="M8 18V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v14"/><path d="M10 20h4"/><circle cx="16" cy="20" r="2"/><circle cx="8" cy="20" r="2"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
+  building: '<rect width="16" height="20" x="4" y="2" rx="2"/><path d="M9 22v-4h6v4"/><path d="M8 6h.01"/><path d="M16 6h.01"/><path d="M12 6h.01"/><path d="M12 10h.01"/><path d="M12 14h.01"/><path d="M16 10h.01"/><path d="M16 14h.01"/><path d="M8 10h.01"/><path d="M8 14h.01"/>',
+  car: '<path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/>',
+  bolt: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+  drop: '<path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/>',
+  pipe: '<path d="M3 6h8a4 4 0 0 1 4 4v11"/><path d="M3 10h6a2 2 0 0 1 2 2v9"/><path d="M3 4v8"/><path d="M9 21h8"/>',
+  fan: '<path d="M10.83 12.17a4 4 0 1 1 3.29-6.43l-1.95 3.86"/><path d="M13.17 11.83a4 4 0 1 1-3.29 6.43l1.95-3.86"/><path d="M11.83 10.83a4 4 0 1 1 6.43 3.29l-3.86-1.95"/><path d="M12.17 13.17a4 4 0 1 1-6.43-3.29l3.86 1.95"/><circle cx="12" cy="12" r="1"/>',
   scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8h10"/><path d="M7 12h10"/><path d="M7 16h6"/>',
 };
 const icon = (name) => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
@@ -170,13 +212,13 @@ function toast(text) {
 
 function saveCache() {
   try {
-    localStorage.setItem("rk-cache", JSON.stringify({ receipts: state.receipts, items: state.items, budgets: state.budgets }));
+    localStorage.setItem("rk-cache", JSON.stringify({ receipts: state.receipts, items: state.items, budgets: state.budgets, homeBills: state.homeBills, trips: state.trips }));
   } catch { /* storage full: fine, it's only a copy */ }
 }
 function loadCache() {
   try {
     const cache = JSON.parse(localStorage.getItem("rk-cache") || "null");
-    if (cache) { state.receipts = cache.receipts || []; state.items = cache.items || []; state.budgets = cache.budgets || {}; }
+    if (cache) { state.receipts = cache.receipts || []; state.items = cache.items || []; state.budgets = cache.budgets || {}; state.homeBills = cache.homeBills || []; state.trips = cache.trips || []; }
   } catch { /* ignore */ }
 }
 
@@ -201,11 +243,26 @@ async function fetchAll(table, columns, orderBy) {
 async function refreshAll() {
   if (!state.session) return;
   try {
-    const [receipts, items, budgets] = await Promise.all([
+    const load = () => Promise.all([
       fetchAll("receipts", LIST_COLUMNS, [["date", false], ["created_at", false]]),
       fetchAll("receipt_items", ITEM_COLUMNS, [["created_at", true], ["id", true]]),
       sb.from("budgets").select("category,monthly_limit"),
     ]);
+    let receipts, items, budgets;
+    for (let attempt = 0; ; attempt++) {
+      try { [receipts, items, budgets] = await load(); break; }
+      catch (error) {
+        const msg = error.message || "";
+        const missing = Object.keys(EXTRA).find((k) => have[k] && [...EXTRA[k].list, ...EXTRA[k].items].some((c) => msg.includes(c)));
+        if (!missing || attempt > 2) throw error;
+        have[missing] = false;    // that setup file hasn't been run yet
+        setColumns();
+      }
+    }
+    state.returnsReady = have.returns;
+    const trips = await sb.from("trips").select(TRIP_COLUMNS).order("start_date", { ascending: false });
+    if (trips.error || !have.trips) state.tripsError = trips.error?.message || "The receipts table has no trip column yet.";
+    else { state.tripsError = null; state.trips = trips.data || []; }
     if (budgets.error) throw budgets.error;
     state.receipts = receipts;
     state.items = items;
@@ -216,6 +273,9 @@ async function refreshAll() {
     const inbox = await sb.from("inbox").select("id,source,sender,subject,body_text,html_path,files,links,status,received_at")
       .eq("status", "new").order("received_at", { ascending: false }).limit(200);
     if (!inbox.error) state.inbox = inbox.data || [];
+    const home = await sb.from("home_bills").select(HOME_COLUMNS).order("month", { ascending: false }).limit(240);
+    if (home.error) state.homeError = home.error.message;
+    else { state.homeError = null; state.homeBills = home.data || []; saveCache(); }
     const mail = await sb.from("mail_connection").select("account,connected_at,last_checked,last_error,secret_expires,reminder_snooze_until,reminder_off_for").maybeSingle();
     if (!mail.error) state.mail = mail.data || null;
   } catch (error) {
@@ -278,6 +338,24 @@ function startLive() {
       }
       requestRender();
     })
+    .on("postgres_changes", { event: "*", schema: "public", table: "trips" }, (payload) => {
+      if (payload.eventType === "DELETE") {
+        state.trips = state.trips.filter((t) => t.id !== payload.old?.id);
+        for (const r of state.receipts) if (r.trip_id === payload.old?.id) r.trip_id = null;
+      } else if (payload.new) upsertTripLocal(payload.new);
+      saveCache();
+      requestRender();
+    })
+    .on("postgres_changes", { event: "*", schema: "public", table: "home_bills" }, (payload) => {
+      if (payload.eventType === "DELETE") state.homeBills = state.homeBills.filter((b) => b.id !== payload.old?.id);
+      else if (payload.new) {
+        const isNew = !state.homeBills.some((b) => b.id === payload.new.id);
+        upsertHomeLocal(payload.new);
+        if (isNew && payload.new.added_by && payload.new.added_by !== whoAmI()) toast(`${payload.new.added_by} added a ${payload.new.source === "electric" ? "Pepco bill" : "rent statement"} · ${money(payload.new.total)}`);
+      }
+      saveCache();
+      requestRender();
+    })
     .on("postgres_changes", { event: "*", schema: "public", table: "budgets" }, (payload) => {
       const row = payload.new;
       if (row?.category) state.budgets[row.category] = Number(row.monthly_limit) || 0;
@@ -305,6 +383,7 @@ async function startSync() {
   await refreshAll();
   startLive();
   checkMail();
+  privacyCleanup();
 }
 
 // ── Outlook
@@ -510,13 +589,13 @@ function render() {
   if (!state.session) { renderLogin(); return; }
   tabbar.hidden = false;
   renderTabbar();
-  const screens = { overview: renderOverview, receipts: renderReceipts, insights: renderInsights, budgets: renderBudgets, settings: renderSettings };
+  const screens = { overview: renderOverview, receipts: renderReceipts, home: renderHome, trips: renderTrips, insights: renderInsights, budgets: renderBudgets, settings: renderSettings };
   view.innerHTML = screens[state.tab]();
   if (state.tab === "receipts" && state.receiptsView === "photos") hydrateThumbs();
 }
 
 function renderTabbar() {
-  const tabs = [["overview", "pie", "Overview"], ["receipts", "receipt", "Receipts"], ["insights", "chart", "Insights"], ["budgets", "target", "Budgets"], ["settings", "gear", "Settings"]];
+  const tabs = [["overview", "pie", "Overview"], ["receipts", "receipt", "Receipts"], ["home", "building", "Rent"], ["trips", "luggage", "Trips"], ["insights", "chart", "Insights"], ["budgets", "target", "Budgets"], ["settings", "gear", "Settings"]];
   tabbar.innerHTML = tabs.map(([key, ic, label]) =>
     `<button data-tab="${key}" class="${state.tab === key ? "on" : ""}">${icon(ic)}<span>${label}</span>${key === "receipts" && state.inbox.length ? `<i class="tab-badge">${state.inbox.length}</i>` : ""}</button>`).join("");
 }
@@ -554,7 +633,7 @@ function monthStats(month) {
   for (const r of inMonth) {
     const c = categoryOf(r);
     byCat[c] = (byCat[c] || 0) + Number(r.total || 0);
-    countCat[c] = (countCat[c] || 0) + 1;
+    if (!isReturnRow(r)) countCat[c] = (countCat[c] || 0) + 1;
   }
   const limits = Object.fromEntries(CATEGORY_KEYS.map((c) => [c, Number(state.budgets[c]) || 0]));
   const budget = Object.values(limits).reduce((a, b) => a + b, 0);
@@ -581,7 +660,7 @@ function monthStats(month) {
     for (const r of inMonth) {
       const k = keyFn(r);
       const cur = map.get(k) || { name: k, total: 0, count: 0 };
-      cur.total += Number(r.total || 0); cur.count += 1; map.set(k, cur);
+      cur.total += Number(r.total || 0); if (!isReturnRow(r)) cur.count += 1; map.set(k, cur);
     }
     return [...map.values()].sort((a, b) => b.total - a.total);
   };
@@ -610,7 +689,7 @@ function renderOverview() {
   </div>`;
 
   // Summary
-  html += `<div class="card"><div class="muted small">${s.isCurrent ? "Spent so far this month" : "Spent this month"}</div>
+  html += `<div class="card hero"><div class="muted small">${s.isCurrent ? "Spent so far this month" : "Spent this month"}</div>
     <div class="big">${money(s.spent)}</div>`;
   if (s.budget > 0) {
     const left = s.budget - s.spent;
@@ -647,6 +726,9 @@ function renderOverview() {
   }
   html += `</div>`;
 
+  const homeNow = homeTotals(state.homeBills.filter((b) => sameMonth(fromDay(b.month), state.month))).total;
+  html += `<button class="card home-link" data-action="go-home"><span class="cat-name">${icon("building")} Rent &amp; bills</span>
+    <span class="num">${homeNow > 0 ? `<b>${money(homeNow)}</b>` : `<span class="muted small">Add this month's</span>`} ${icon("right")}</span></button>`;
   if (s.inMonth.length) html += `<div class="card"><h2>Spending through the month</h2>${paceChart(s)}</div>`;
   html += `<div class="card"><h2>Last 6 months</h2>${trendChart(s.trend)}</div>`;
 
@@ -806,7 +888,7 @@ function renderReceipts() {
     html += `<div class="list-head"><span>${fmtMonth(fromDay(key))}</span><span>${money(total)}</span></div><div class="list">`;
     html += items.map((r) => `<button class="item" data-action="open" data-id="${esc(r.id)}">${badge(categoryOf(r))}
       <span class="grow"><div class="title">${esc(storeName(r))}</div>
-      <div class="small muted">${fmtShort(fromDay(r.date))}${r.added_by ? ` · ${esc(r.added_by)}` : ""}${r.image_path ? " · 📷" : ""}</div></span>
+      <div class="small muted">${isReturnRow(r) ? `<span class="ret-tag">${icon("undo")} Return</span> · ` : returnsOf(r.id).length ? `<span class="ret-tag">${icon("undo")} Part returned</span> · ` : ""}${fmtShort(fromDay(r.date))}${r.added_by ? ` · ${esc(r.added_by)}` : ""}${r.image_path ? " · 📷" : ""}</div></span>
       ${amountLine(r)}</button>`).join("");
     html += `</div>`;
   }
@@ -964,14 +1046,14 @@ function itemStats(category, period) {
 
   const byType = {};
   for (const i of items) byType[typeOf(i)] = (byType[typeOf(i)] || 0) + Number(i.total_price || 0);
-  const groups = Object.entries(byType).map(([key, total]) => ({ key, total })).sort((a, b) => b.total - a.total);
+  const groups = Object.entries(byType).map(([key, total]) => ({ key, total })).filter((g) => Math.abs(g.total) >= 0.005).sort((a, b) => b.total - a.total);
   const itemSpend = groups.reduce((s, g) => s + g.total, 0);
 
   const vendorMap = new Map();
   for (const r of receipts) {
     const key = vendorKey(r);
     const v = vendorMap.get(key) || { name: storeName(r), total: 0, visits: 0, last: r.date };
-    v.total += Number(r.total || 0); v.visits += 1; if (r.date > v.last) v.last = r.date;
+    v.total += Number(r.total || 0); if (!isReturnRow(r)) v.visits += 1; if (r.date > v.last) v.last = r.date;
     vendorMap.set(key, v);
   }
   const vendors = [...vendorMap.values()].sort((a, b) => b.total - a.total);
@@ -1006,7 +1088,7 @@ function itemStats(category, period) {
 
   return {
     types, monthTotal: sum(thisMonth), ytdTotal: sum(ytd), allTotal: sum(all), year,
-    ytdTrips: ytd.length, receipts, withItems, groups, itemSpend, vendors, topItems, recent, trend, trendKeys,
+    ytdTrips: ytd.filter((r) => !isReturnRow(r)).length, receipts, withItems, groups, itemSpend, vendors, topItems, recent, trend, trendKeys,
     periodTotal: sum(receipts), itemCount: items.length,
   };
 }
@@ -1041,16 +1123,20 @@ function stackedBars(trend, keys, colorOf, label) {
 
 function renderInsights() {
   let html = header("Insights");
-  html += `<div class="seg-tabs">${[["groceries", "Groceries"], ["houseware", "Houseware"], ["vendors", "Stores"]].map(([k, t]) =>
+  html += `<div class="seg-tabs five">${[["groceries", "Groceries"], ["houseware", "Home"], ["shopping", "Shopping"], ["pharmacy", "Pharmacy &amp; Doctors"], ["vendors", "Stores"]].map(([k, t]) =>
     `<button class="${state.insight === k ? "on" : ""}" data-action="insight" data-insight="${k}">${t}</button>`).join("")}</div>`;
   if (state.insight === "vendors") return html + renderVendors();
-  return html + renderItemInsights(state.insight === "houseware" ? "houseware" : "grocery");
+  const cat = { houseware: "houseware", shopping: "shopping", clothing: "shopping", pharmacy: "pharmacy" }[state.insight] || "grocery";
+  return html + renderItemInsights(cat);
 }
 
 function renderItemInsights(category) {
   const p = state.insightPeriod;
   const g = itemStats(category, p);
   const isGrocery = category === "grocery";
+  const word = { grocery: "grocery", houseware: "houseware", shopping: "shopping", pharmacy: "pharmacy", travel: "travel" }[category];
+  const typeWord = { grocery: "Food types", houseware: "Houseware types", shopping: "Clothes, shoes & beauty", pharmacy: "Health spending", travel: "Travel types" }[category];
+  const pageIcon = { grocery: "apple", houseware: "home", shopping: "shirt", pharmacy: "pill", travel: "plane" }[category];
   const noun = isGrocery ? "trip" : "visit";
   let html = `<div class="tiles">
     <div class="tile"><span>This month</span><b>${money(g.monthTotal)}</b></div>
@@ -1063,8 +1149,8 @@ function renderItemInsights(category) {
     `<button class="chip ${p === k ? "on" : ""}" data-action="insight-period" data-period="${k}">${t}</button>`).join("")}</div>`;
 
   if (!g.receipts.length) {
-    return html + `<div class="card empty">${icon(isGrocery ? "apple" : "home")}<h3>No ${isGrocery ? "grocery" : "houseware"} receipts ${periodRange(p).label}</h3>
-      <p class="muted small">Scan a ${isGrocery ? "grocery" : "houseware"} receipt and its items will show up here ${isGrocery ? "by food type" : "by type and store"}.</p></div>`;
+    return html + `<div class="card empty">${icon(pageIcon)}<h3>No ${word} receipts ${periodRange(p).label}</h3>
+      <p class="muted small">Scan a ${word} receipt and its items will show up here ${isGrocery ? "by food type" : "by type and store"}.</p></div>`;
   }
 
   // What you buy, by type
@@ -1076,13 +1162,13 @@ function renderItemInsights(category) {
       <span class="num"><b>${money(grp.total)}</b> <span class="muted small">${pct.toFixed(0)}%</span></span></div>
       <div class="bar thin"><i style="width:${pct}%;background:${f.color}"></i></div></div>`;
   }
-  html += `<p class="small muted" style="margin:6px 0 0">${g.withItems} of ${g.receipts.length} ${isGrocery ? "grocery" : "houseware"} ${g.receipts.length === 1 ? "receipt has" : "receipts have"} item details.
+  html += `<p class="small muted" style="margin:6px 0 0">${g.withItems} of ${g.receipts.length} ${word} ${g.receipts.length === 1 ? "receipt has" : "receipts have"} item details.
     ${g.withItems < g.receipts.length ? "Receipts without items aren't in this breakdown. Open one and tap Edit to add items." : ""}</p></div>`;
 
   // Trend by type
   if (g.trendKeys.length) {
-    html += `<div class="card"><h2>${isGrocery ? "Food types" : "Houseware types"}, last 6 months</h2>
-      ${stackedBars(g.trend, g.trendKeys, (k) => g.types[k].color, `${isGrocery ? "Grocery" : "Houseware"} spending by type over the last six months`)}
+    html += `<div class="card"><h2>${typeWord}, last 6 months</h2>
+      ${stackedBars(g.trend, g.trendKeys, (k) => g.types[k].color, `${word} spending by type over the last six months`)}
       <div class="legend">${g.trendKeys.map((k) => `<span><i style="background:${g.types[k].color}"></i>${g.types[k].title}</span>`).join("")}</div></div>`;
   }
 
@@ -1091,7 +1177,7 @@ function renderItemInsights(category) {
     html += `<div class="card"><h2>Items bought</h2>${g.recent.map((i) => {
       const f = g.types[i.item_type] || g.types.other;
       return `<div class="row" style="padding:7px 0;align-items:flex-start"><span><i class="swatch" style="background:${f.color}"></i>${esc(i.description)}
-        <div class="small muted" style="margin-left:18px">${esc(storeName(i.receipt))} · ${fmtShort(fromDay(i.receipt.date))} · ${f.title}</div></span>
+        <div class="small muted" style="margin-left:18px">${esc(storeName(i.receipt))} · ${fmtShort(fromDay(i.receipt.date))} · ${f.title}${Number(i.total_price) < 0 ? " · returned" : ""}</div></span>
         <span class="num">${money(i.total_price)}</span></div>`;
     }).join("")}</div>`;
   }
@@ -1111,7 +1197,7 @@ function renderItemInsights(category) {
     const pct = g.periodTotal ? (v.total / g.periodTotal) * 100 : 0;
     html += `<button class="vendor-row" data-action="vendor" data-vendor="${esc(v.name)}"><div class="row"><span><b>${esc(v.name)}</b></span><span class="num"><b>${money(v.total)}</b></span></div>
       <div class="bar thin"><i style="width:${pct}%;background:${CATEGORIES[category].color}"></i></div>
-      <div class="small muted">${v.visits} ${v.visits === 1 ? noun : noun + "s"} · avg ${money(v.total / v.visits)} · last ${fmtShort(fromDay(v.last))}</div></button>`;
+      <div class="small muted">${v.visits} ${v.visits === 1 ? noun : noun + "s"} · avg ${money(v.visits ? v.total / v.visits : 0)} · last ${fmtShort(fromDay(v.last))}</div></button>`;
   }
   html += `</div>`;
   return html;
@@ -1131,7 +1217,7 @@ function vendorStats(month, filter) {
     const key = vendorKey(r);
     const v = map.get(key) || { name: storeName(r), month: 0, ytd: 0, visits: 0, cats: {} };
     const amt = Number(r.total || 0);
-    v.ytd += amt; v.visits += 1;
+    v.ytd += amt; if (!isReturnRow(r)) v.visits += 1;
     if (sameMonth(fromDay(r.date), month)) v.month += amt;
     v.cats[categoryOf(r)] = (v.cats[categoryOf(r)] || 0) + amt;
     map.set(key, v);
@@ -1190,17 +1276,17 @@ function openVendor(name) {
   for (let m = 0; m < 12; m++) {
     const d = new Date(year, m, 1);
     const total = inYear.filter((r) => fromDay(r.date).getMonth() === m).reduce((s, r) => s + Number(r.total || 0), 0);
-    const visits = inYear.filter((r) => fromDay(r.date).getMonth() === m).length;
+    const visits = inYear.filter((r) => fromDay(r.date).getMonth() === m && !isReturnRow(r)).length;
     months.push({ month: d, parts: { v: total }, total, visits });
   }
   const ytd = months.reduce((s, m) => s + m.total, 0);
-  const visits = inYear.length;
+  const visits = inYear.filter((r) => !isReturnRow(r)).length;
   const monthTotal = months[state.month.getMonth()].total;
   const now = new Date();
   const shown = months.filter((m) => m.total > 0);
 
   const ids = new Set(all.map((r) => r.id));
-  const itemCats = new Set(["grocery", "houseware"]);
+  const itemCats = ITEMIZED;
   const items = itemCats.has(mainCat) ? state.items.filter((i) => ids.has(i.receipt_id)) : [];
   const itemMap = new Map();
   for (const i of items) {
@@ -1292,14 +1378,20 @@ function renderSettings() {
       ? `Receipt emails sent to ${esc(state.mail.account)} show up in Receipts → Inbox within 10 minutes, or right away when you open the app. To send any other email, give it the Outlook category <b>Track It</b>.${state.mail.secret_expires ? "" : " <b>Enter the Microsoft key's Expires date above</b> so the app can remind you 2 weeks before it runs out."}`
       : "Connect the Outlook.com account that stores send receipts to. Only one of you needs to do this. The app can read your mail but never sends, moves or deletes it."}</p>
 
+    <div class="section-title">Privacy</div>
+    <div class="form"><div class="field privacy-field">${icon("shield")}<span class="small">Card numbers (even the last 4 digits), bank and routing numbers, utility and other account numbers, Social Security numbers, birth dates and ID numbers are <b>removed before anything is saved</b>.</span></div>
+      <button class="field link" data-action="privacy-clean" style="width:100%">Clean up everything already saved</button></div>
+    <p class="footnote">Bills and documents that show an account or ID number aren't kept, only their store, amounts and items. In Outlook, bank and card statements, tax forms and sign-in codes are never read. Only the two of you can sign in, and pictures are private links that expire.</p>
+
     <div class="section-title">Data</div>
     <div class="form">
       <button class="field link" data-action="sync" style="width:100%">Sync now</button>
       <button class="field link" data-action="export" style="width:100%">Export receipts (CSV for Excel)</button>
-      <button class="field link" data-action="export-items" style="width:100%">Export grocery &amp; houseware items (CSV)</button>
+      <button class="field link" data-action="export-items" style="width:100%">Export itemized purchases (CSV)</button>
     </div>
     <p class="footnote">${state.receipts.length} receipts saved.</p>
-    <p></p><button class="btn danger" data-action="signout">Sign Out</button>`;
+    <p></p><button class="btn danger" data-action="signout">Sign Out</button>
+    <p class="credit">Created by Pinku Ben’s Industries<br>and Ohh Pinkesh Bhai’s Imagination</p>`;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1334,6 +1426,11 @@ let draft = null;
 
 function openEditor(d) {
   draft = d;
+  if (!d.existing && d.tripId === undefined && !state.tripsError) {
+    const trip = tripForDate(d.date);
+    d.tripId = trip?.id || null;
+    d.tripAuto = !!trip;
+  }
   const title = d.existing ? "Edit Receipt" : "New Receipt";
   const canAddPart = !d.existing && !d.inboxId && d.blob && d.blobExt !== "pdf";
   const img = d.previewURL ? `<img class="receipt-img" src="${d.previewURL}" alt="Receipt photo">
@@ -1345,6 +1442,7 @@ function openEditor(d) {
       <button class="link" data-action="save-receipt"><b>Save</b></button></div>
     ${img}
     ${d.shotNote ? `<div class="hint">${icon("images")} ${esc(d.shotNote)}</div>` : ""}
+    ${d.riskyFile && !d.existing ? `<div class="hint privacy">${icon("shield")} For your privacy, this ${d.blobExt === "pdf" || d.sourceExt === "pdf" ? "PDF" : d.sourceExt === "html" ? "email" : "picture"} won't be saved: it shows an account, bank or ID number. The store, amounts and items are saved, with those numbers removed.</div>` : ""}
     ${d.fileNote ? `<div class="hint">${icon("receipt")} ${esc(d.fileNote)}</div>` : ""}
     ${d.mergeNote ? `<div class="hint">${icon("images")} ${esc(d.mergeNote)}</div>` : ""}
     ${d.dupWarning || (!d.existing && sameReceiptWarning(d)) ? `<p class="error">${esc(d.dupWarning || sameReceiptWarning(d))}</p>` : ""}
@@ -1355,12 +1453,17 @@ function openEditor(d) {
       <div class="field"><label>Date</label><input id="f-date" type="date" value="${esc(d.date)}"></div>
       <div class="field stack"><span class="small muted">Category</span><div class="seg" id="f-cat">${CATEGORY_KEYS.map((c) =>
         `<button type="button" data-cat="${c}" class="${d.category === c ? "on" : ""}">${CATEGORIES[c].title}</button>`).join("")}</div></div>
+      <div class="field"><label style="flex:1">${icon("undo")} Return or refund</label>
+        <label class="switch"><input type="checkbox" data-action="return-toggle" ${d.isReturn ? "checked" : ""}><span></span></label></div>
+      ${tripFields(d)}
     </div>
+    ${d.tripAuto && d.tripId && tripOf(d.tripId) ? `<p class="footnote">${icon("luggage")} Added to the trip <b>${esc(tripOf(d.tripId).name)}</b> because the date falls on it. Change it above if that's wrong.</p>` : ""}
+    <div id="f-return">${returnBlock(d)}</div>
     <div class="section-title">Amounts</div>
     <div class="form">
       <div class="field"><label>Currency</label><select id="f-cur">${Object.entries(CURRENCIES).map(([code, name]) =>
         `<option value="${code}" ${code === (d.currency || "USD") ? "selected" : ""}>${code} · ${name}</option>`).join("")}</select></div>
-      <div class="field"><label><b>Total</b></label><span class="prefix cur-sym">${esc(symbolFor(d.currency || "USD"))}</span><input id="f-total" inputmode="decimal" placeholder="0.00" value="${d.total ? Number(d.total).toFixed(2) : ""}"></div>
+      <div class="field"><label id="f-total-label"><b>${d.isReturn ? "Refund" : "Total"}</b></label><span class="prefix cur-sym">${esc(symbolFor(d.currency || "USD"))}</span><input id="f-total" inputmode="decimal" placeholder="0.00" value="${d.total ? Number(d.total).toFixed(2) : ""}"></div>
       <div class="field"><label>Tax</label><span class="prefix cur-sym">${esc(symbolFor(d.currency || "USD"))}</span><input id="f-tax" inputmode="decimal" placeholder="0.00" value="${d.tax ? Number(d.tax).toFixed(2) : ""}"></div>
       <div class="field fx-row" ${(d.currency || "USD") === "USD" ? "hidden" : ""}><label>Rate</label><span class="prefix small muted" id="f-rate-label">1 ${esc(d.currency || "USD")} =</span><input id="f-rate" inputmode="decimal" placeholder="0.0000" value="${d.rate && (d.currency || "USD") !== "USD" ? Number(d.rate).toFixed(4) : ""}"><span class="prefix">USD</span></div>
       <div class="field fx-row" ${(d.currency || "USD") === "USD" ? "hidden" : ""}><label><b>In US dollars</b></label><span style="flex:1;text-align:right" class="num"><b id="f-usd">—</b></span></div>
@@ -1376,6 +1479,7 @@ function openEditor(d) {
   </div>`);
   updateUSD();
   if ((d.currency || "USD") !== "USD" && !d.rate) fetchRateForEditor();
+  linkByReceiptNumber(d);
 }
 
 function updateUSD() {
@@ -1417,8 +1521,9 @@ function itemsEditor(d) {
     <div class="form" id="f-items">${(d.items || []).map((it, i) => it.removed ? "" : `<div class="item-edit" data-row="${i}">
       <div class="grow"><div class="item-name">${esc(it.description)}</div>
         ${it.seller ? `<div class="small muted">Sold by ${esc(it.seller)}</div>` : ""}
+        ${d.isReturn && it.matchName ? `<div class="small match">${icon("undo")} Matches ${esc(it.matchName)}</div>` : d.isReturn && d.returnOf ? `<div class="small muted">Not matched to an item on the purchase</div>` : ""}
         ${types ? `<select data-item-type="${i}" aria-label="${isGrocery ? "Food type" : "Houseware type"}">${options(it.item_type)}</select>` : ""}</div>
-      <span class="num">${formatIn(it.total_price, d.currency || "USD")}</span>
+      <span class="num">${d.isReturn ? "−" : ""}${formatIn(it.total_price, d.currency || "USD")}</span>
       <button type="button" class="item-x" data-action="remove-item" data-idx="${i}" aria-label="Remove item">${icon("x")}</button>
     </div>`).join("")}
       <div class="item-add"><input id="f-new-item" placeholder="Add an item" autocapitalize="sentences">
@@ -1446,6 +1551,7 @@ async function openDetail(id) {
       <div class="field"><label>Date</label><span style="flex:1;text-align:right">${fmtLong(fromDay(r.date))}</span></div>
       <div class="field"><label>Category</label><span style="flex:1;text-align:right;color:${c.color}" class="cat-name">${icon(c.icon)}${c.title}</span></div>
       ${r.added_by ? `<div class="field"><label>Added by</label><span style="flex:1;text-align:right">${esc(r.added_by)}</span></div>` : ""}
+      ${r.trip_id && tripOf(r.trip_id) ? `<button class="field link-card" data-action="trip-open" data-id="${esc(r.trip_id)}"><label>${icon("luggage")} Trip</label><span class="grow" style="text-align:right">${esc(tripOf(r.trip_id).name)} · ${esc(TRIP_BUCKETS[tripBucket(r)].title)}</span>${icon("right")}</button>` : ""}
     </div><p></p>
     <div class="form">
       <div class="field"><label><b>Total</b></label><span style="flex:1;text-align:right" class="num"><b>${money(r.total)}</b></span></div>
@@ -1454,6 +1560,7 @@ async function openDetail(id) {
       ${Number(r.tax) > 0 ? `<div class="field"><label>Tax</label><span style="flex:1;text-align:right" class="num">${money(r.tax)}</span></div>
       <div class="field"><label>Before tax</label><span style="flex:1;text-align:right" class="num">${money(r.total - r.tax)}</span></div>` : ""}
     </div>
+    ${detailReturns(r)}
     ${r.notes ? `<div class="section-title">Notes</div><div class="card">${linkify(r.notes)}</div>` : ""}
     ${detailItems(r.id)}
     <div id="d-raw"></div>
@@ -1483,10 +1590,14 @@ function detailItems(receiptId) {
   if (!items.length) return "";
   const r = state.receipts.find((x) => x.id === receiptId);
   const category = r ? categoryOf(r) : "grocery";
+  const back = new Map();
+  for (const x of state.items) if (x.return_of_item) back.set(x.return_of_item, x);
   return `<div class="section-title">Items (${items.length})</div><div class="card">${items.map((i) => {
     const f = typeInfo(category, i.item_type);
-    return `<div class="row" style="padding:5px 0"><span><i class="swatch" style="background:${f.color}"></i>${esc(i.description)}
-      <span class="muted small">· ${f.title}</span></span><span class="num">${money(i.total_price)}</span></div>`;
+    const ret = back.get(i.id);
+    const retDate = ret && state.receipts.find((x) => x.id === ret.receipt_id)?.date;
+    return `<div class="row ${ret ? "returned" : ""}" style="padding:5px 0"><span><i class="swatch" style="background:${f.color}"></i><span class="desc">${esc(i.description)}</span>
+      <span class="muted small">· ${f.title}</span>${ret ? ` <span class="ret-tag">${icon("undo")} Returned${retDate ? ` ${fmtShort(fromDay(retDate))}` : ""}</span>` : ""}</span><span class="num">${money(i.total_price)}</span></div>`;
   }).join("")}</div>`;
 }
 
@@ -1580,7 +1691,7 @@ function newDraft(extra = {}) {
 
 /** Fills a draft from Azure's reading. Returns false if Azure found nothing useful (no total, items or store). */
 function applyAzure(d, a) {
-  if (!(a?.total > 0) && !(a?.items?.length) && !a?.merchant) return false;
+  if (!(a?.total > 0) && !(a?.total < 0) && !(a?.items?.length) && !a?.merchant) return false;
   const text = a.text || "";
   const parsed = parseReceipt(text.split("\n"));
   const known = knownMerchant(text);
@@ -1589,7 +1700,8 @@ function applyAzure(d, a) {
   d.total = a.total > 0 ? a.total : 0;
   d.tax = a.tax ?? parsed.tax ?? 0;
   d.category = a.receiptType === "receipt.gas" ? "gas" : a.tip > 0 ? "restaurant" : guessCategory(text);
-  d.rawText = text;
+  d.rawText = clean(text);
+  d.riskyFile = riskyDocument(text);
   d.currency = isSupported(a.currency) ? a.currency.toUpperCase() : detectCurrency(text);
   d.items = (a.items || []).filter((i) => i.description).map((i) => ({
     description: tidyName(i.description), quantity: i.quantity ?? null,
@@ -1599,6 +1711,7 @@ function applyAzure(d, a) {
   applyDelivery(d, `${text}\n${a.merchant || ""}`, a.merchant);
   applyAmazon(d, text);
   applyWegmans(d, text);
+  finishReading(d, text, a.total);
   return true;
 }
 
@@ -1616,6 +1729,9 @@ function applyText(d, lines) {
   applyDelivery(d, d.rawText, p.merchant);
   applyAmazon(d, d.rawText);
   applyWegmans(d, d.rawText);
+  finishReading(d, d.rawText, null);
+  d.riskyFile = riskyDocument(lines.join("\n"));
+  d.rawText = clean(d.rawText);
 }
 
 /**
@@ -1820,6 +1936,7 @@ function mergeParts(parts, extra = {}) {
   d.notes = parts.map((p) => p.notes).find(Boolean) || "";
   d.keepItems = parts.some((p) => p.keepItems);
   d.rawText = parts.map((p) => p.rawText).filter(Boolean).join("\n\n");
+  d.riskyFile = parts.some((p) => p.riskyFile);
   let items = [];
   const repeated = [];
   parts.forEach((p, i) => {
@@ -2126,6 +2243,8 @@ async function reviewInbox(id) {
       d.sourceExt = "html";
     }
     d.inboxNote = `${SOURCE_LABEL[item.source] || "Message"}${item.subject ? `: ${item.subject}` : item.sender ? ` from ${item.sender}` : ""}`;
+    const returnText = `${item.subject || ""}\n${item.body_text || ""}\n${d.rawText || ""}`;
+    if (d.isReturn || readReturn(returnText).isReturn) applyReturn(d, returnText, null);
     await addRate(d);
     hideBusy();
     openEditor(d);
@@ -2182,30 +2301,36 @@ async function saveDraft() {
   const taxAmount = parseAmount($("#f-tax").value) || 0;
 
   const d = draft;
+  if (d.isReturn && !state.returnsReady) return fail("Returns need one setup step first: in Supabase, run the file returns.sql in the SQL Editor.");
+  const sign = d.isReturn ? -1 : 1;
   const id = d.existing?.id || crypto.randomUUID();
   const row = {
     merchant: $("#f-merchant").value.trim() || null,
     date: $("#f-date").value || toDay(new Date()),
-    total: usd(amount),
-    tax: usd(taxAmount),
+    total: sign * usd(amount),
+    tax: sign * usd(taxAmount),
     category: $("#f-cat .on")?.dataset.cat || "other",
-    notes: $("#f-notes").value.trim() || null,
+    notes: clean($("#f-notes").value.trim()) || null,
     currency,
     exchange_rate: rate,
-    original_total: currency === "USD" ? null : amount,
-    original_tax: currency === "USD" ? null : taxAmount,
+    original_total: currency === "USD" ? null : sign * amount,
+    original_tax: currency === "USD" ? null : sign * taxAmount,
   };
+  if (state.returnsReady) { row.is_return = !!d.isReturn; row.return_of = d.isReturn ? d.returnOf || null : null; }
+  if (have.trips && !state.tripsError && $("#f-trip")) { row.trip_id = $("#f-trip").value || null; row.trip_kind = row.trip_id ? $("#f-trip-kind")?.value || null : null; }
   const bucket = sb.storage.from(CONFIG.imageBucket);
   showBusy("Saving…");
   try {
     const keptItems = ITEMIZED.has(row.category) || d.keepItems
       ? (d.items || []).filter((i) => !i.removed).map((i) => {
-          const original = Number(i.total_price) || 0;
-          return {
-            receipt_id: id, description: i.description, quantity: i.quantity ?? null,
+          const original = sign * Math.abs(Number(i.total_price) || 0) * (d.isReturn ? 1 : Math.sign(Number(i.total_price) || 1));
+          const out = {
+            id: i.id || crypto.randomUUID(), receipt_id: id, description: clean(i.description), quantity: i.quantity ?? null,
             original_price: currency === "USD" ? null : original, total_price: usd(original),
             item_type: i.item_type || classifyItem(i.description, row.category),
           };
+          if (state.returnsReady) out.return_of_item = d.isReturn ? i.return_of_item || null : null;
+          return out;
         })
       : [];
 
@@ -2224,15 +2349,21 @@ async function saveDraft() {
       if (error) throw error;
       upsertLocal({ ...d.existing, ...row });
       if (d.itemsLoaded) {
-        const del = await sb.from("receipt_items").delete().eq("receipt_id", id);
-        if (del.error) throw del.error;
-        state.items = state.items.filter((i) => i.receipt_id !== id);
-        await insertItems(keptItems);
+        // Items keep their ids, so a return that points at one of them stays linked.
+        const keep = keptItems.map((i) => i.id);
+        let del = sb.from("receipt_items").delete().eq("receipt_id", id);
+        if (keep.length) del = del.not("id", "in", `(${keep.join(",")})`);
+        const gone = await del;
+        if (gone.error) throw gone.error;
+        state.items = state.items.filter((i) => i.receipt_id !== id || keep.includes(i.id));
+        await insertItems(keptItems, true);
       }
     } else {
       myNewIds.add(id);
       let image_path = null;
-      if (d.sourcePath) {
+      if (d.riskyFile) {
+        // For privacy: this picture or PDF shows a bank, account or ID number, so only the amounts are kept.
+      } else if (d.sourcePath) {
         image_path = photoPathFor(id, row, d.sourceExt || "pdf");
         const copied = await bucket.copy(d.sourcePath, image_path);
         if (copied.error) image_path = null;
@@ -2242,19 +2373,24 @@ async function saveDraft() {
         if (up.error) throw up.error;
         if (d.thumbBlob) await bucket.upload(`${id}/thumbnail.jpg`, d.thumbBlob, { contentType: "image/jpeg", upsert: true });
       }
-      const full = { id, ...row, image_path, raw_text: d.rawText || null, added_by: whoAmI() || null };
+      const full = { id, ...row, image_path, raw_text: clean(d.rawText) || null, added_by: whoAmI() || null };
       const { error } = await sb.from("receipts").insert(full);
       if (error) throw error;
       upsertLocal({ ...full, created_at: new Date().toISOString() });
       await insertItems(keptItems);
       if (d.inboxId) {
-        await sb.from("inbox").update({ status: "saved", receipt_id: id }).eq("id", d.inboxId);
+        await sb.from("inbox").update({ status: "saved", receipt_id: id, body_text: null }).eq("id", d.inboxId);
         state.inbox = state.inbox.filter((x) => x.id !== d.inboxId);
+        // The email's own copies aren't needed any more (the receipt keeps its own copy, if any).
+        const paths = [...(d.inboxItem?.files || []).map((f) => f.path), d.inboxItem?.html_path].filter(Boolean);
+        if (paths.length) bucket.remove(paths);
       }
     }
     hideBusy();
     closeSheet();
-    toast(d.existing ? "Receipt updated" : `Saved ${row.merchant || "receipt"} · ${money(row.total)}`);
+    const linked = d.isReturn && d.returnOf && state.receipts.find((r) => r.id === d.returnOf);
+    toast(d.isReturn ? `Return saved · ${money(row.total)}${linked ? ` · linked to ${storeName(linked)} ${fmtShort(fromDay(linked.date))}` : ""}`
+      : d.existing ? "Receipt updated" : `Saved ${row.merchant || "receipt"} · ${money(row.total)}`);
     render();
     if (d.queued && shotQueue.length) setTimeout(nextShot, 700);
   } catch (error) {
@@ -2263,12 +2399,14 @@ async function saveDraft() {
   }
 }
 
-async function insertItems(rows) {
+async function insertItems(rows, upsert = false) {
   if (!rows.length) return;
-  const { data, error } = await sb.from("receipt_items").insert(rows).select(ITEM_COLUMNS);
+  const q = sb.from("receipt_items");
+  const { data, error } = await (upsert ? q.upsert(rows, { onConflict: "id" }) : q.insert(rows)).select(ITEM_COLUMNS);
   if (error) throw error;
-  for (const row of data || []) {
-    if (!state.items.some((i) => i.id === row.id)) state.items.push(row);
+  for (const row of data || rows) {
+    const i = state.items.findIndex((x) => x.id === row.id);
+    if (i >= 0) state.items[i] = row; else state.items.push(row);
   }
   saveCache();
 }
@@ -2278,7 +2416,10 @@ async function deleteReceipt(id) {
   if (!r || !confirm(`Delete ${storeName(r)} (${money(r.total)}) for both of you?`)) return;
   closeSheet();
   state.receipts = state.receipts.filter((x) => x.id !== id);
+  const goneItems = new Set(state.items.filter((i) => i.receipt_id === id).map((i) => i.id));
   state.items = state.items.filter((i) => i.receipt_id !== id);
+  for (const x of state.receipts) if (x.return_of === id) x.return_of = null;
+  for (const i of state.items) if (goneItems.has(i.return_of_item)) i.return_of_item = null;
   saveCache();
   render();
   const { error } = await sb.from("receipts").delete().eq("id", id);
@@ -2323,10 +2464,10 @@ async function exportItemsCSV() {
 
 async function exportCSV() {
   const quote = (s) => `"${String(s ?? "").replace(/"/g, '""')}"`;
-  const rows = ["Date,Store,Category,Total (USD),Tax (USD),Currency,Total on receipt,Exchange rate,Added By,Notes,Photo"];
+  const rows = ["Date,Store,Category,Type,Total (USD),Tax (USD),Currency,Total on receipt,Exchange rate,Added By,Notes,Photo"];
   for (const r of [...state.receipts].sort((a, b) => (a.date < b.date ? -1 : 1))) {
     const cur = r.currency || "USD";
-    rows.push([r.date, quote(storeName(r)), CATEGORIES[categoryOf(r)].title, Number(r.total).toFixed(2),
+    rows.push([r.date, quote(storeName(r)), CATEGORIES[categoryOf(r)].title, isReturnRow(r) ? "Return" : "Purchase", Number(r.total).toFixed(2),
       Number(r.tax || 0).toFixed(2), cur, Number(cur === "USD" ? r.total : (r.original_total ?? r.total)).toFixed(2),
       Number(r.exchange_rate || 1).toFixed(4), quote(r.added_by), quote(r.notes), quote(r.image_path ? receiptFileName(r) : "")].join(","));
   }
@@ -2371,6 +2512,9 @@ document.addEventListener("click", (event) => {
     return;
   }
   const { action, id } = el.dataset;
+  if (action.startsWith("home-") || action === "go-home") { homeAction(action, el); return; }
+  if (action.startsWith("return-") || action === "picker-close") { returnAction(action, el); return; }
+  if (action.startsWith("trip-")) { tripAction(action, el); return; }
   switch (action) {
     case "add": openAddMenu(); break;
     case "scan": partTarget = null; $("#pick-camera").value = ""; $("#pick-camera").click(); break;
@@ -2418,10 +2562,20 @@ document.addEventListener("click", (event) => {
           total: foreign ? (r.original_total ?? r.total) : r.total, tax: foreign ? (r.original_tax ?? r.tax) : r.tax,
           currency: cur, rate: Number(r.exchange_rate) || 1,
           rateNote: foreign ? "The rate saved with this receipt. You can change it." : "",
-          notes: r.notes || "", rawText: "", note: "", keepItems: /^Amazon order/.test(r.notes || ""),
-          items: state.items.filter((i) => i.receipt_id === r.id).map((i) => ({ ...i, total_price: i.original_price ?? i.total_price })),
-          itemsLoaded: true,
+          notes: r.notes || "", rawText: "", note: "", keepItems: /^Amazon order/.test(r.notes || "") || isReturnRow(r),
+          items: state.items.filter((i) => i.receipt_id === r.id).map((i) => {
+            const price = Math.abs(Number(i.original_price ?? i.total_price) || 0);
+            const o = i.return_of_item && state.items.find((x) => x.id === i.return_of_item);
+            return { ...i, total_price: isReturnRow(r) ? price : Number(i.original_price ?? i.total_price), matchName: o?.description };
+          }),
+          itemsLoaded: true, isReturn: isReturnRow(r), returnOf: r.return_of || null, returnInfo: {},
+          tripId: r.trip_id || null, tripKind: r.trip_kind || "",
         });
+        if (isReturnRow(r)) {
+          draft.total = Math.abs(Number(draft.total)); draft.tax = Math.abs(Number(draft.tax));
+          findReturnCandidates(draft);
+          openEditor(draft);
+        }
       }
       break;
     }
@@ -2450,6 +2604,7 @@ document.addEventListener("click", (event) => {
       $("#f-new-item")?.focus();
       break;
     }
+    case "privacy-clean": privacyCleanup(true); break;
     case "signout":
       if (confirm("Sign out on this phone? Your receipts stay saved online.")) sb.auth.signOut();
       break;
@@ -2539,6 +2694,1159 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pageshow", () => hideBusy());
 window.addEventListener("hashchange", () => { hideBusy(); handleOutlookReturn(); render(); });
 window.addEventListener("online", () => { if (state.session) { refreshAll(); startLive(); } });
+
+// ─────────────────────────────────────────────────────────────
+// Returns and refunds: read them, link them to the purchase, and subtract them everywhere
+// ─────────────────────────────────────────────────────────────
+
+const isReturnRow = (r) => !!r?.is_return || Number(r?.total) < 0;
+const itemsOfReceipt = (id) => state.items.filter((i) => i.receipt_id === id);
+function returnsOf(id) { return state.receipts.filter((r) => r.return_of === id); }
+function returnedItemIds(exceptReceiptId) {
+  return new Set(state.items.filter((i) => i.return_of_item && i.receipt_id !== exceptReceiptId).map((i) => i.return_of_item));
+}
+
+/** Clothing check, then return check, after any reading (Azure, phone, email). */
+function finishReading(d, text, rawTotal) {
+  if (["grocery", "houseware", "other"].includes(d.category) && d.items?.length && mostlyShopping(d.items)) {
+    d.category = "shopping";
+    for (const it of d.items) it.item_type = classifyItem(it.description, "shopping");
+  }
+  // Travel: one line per flight, stay or rental, so trips can show flights and hotels separately.
+  if (d.category === "travel") {
+    const kind = travelKind(`${d.merchant || ""}\n${text || ""}`);
+    const live = (d.items || []).filter((i) => !i.removed);
+    if (!live.length && d.total > 0) d.items = [{ description: d.merchant || "Travel", quantity: null, total_price: Number(d.total), item_type: kind }];
+    else for (const it of live) if (!it.item_type || it.item_type === "other") it.item_type = kind;
+  }
+  applyReturn(d, text, rawTotal);
+}
+
+function applyReturn(d, text, rawTotal) {
+  const info = readReturn(text);
+  if (!info.isReturn && !(rawTotal < 0)) return false;
+  d.isReturn = true;
+  d.returnInfo = info;
+  d.dupWarning = "";
+  const refund = info.refund ?? (rawTotal != null ? Math.abs(rawTotal) : null);
+  if (refund) d.total = refund;
+  if (d.tax) d.tax = Math.abs(d.tax);
+  d.items = (d.items || []).map((i) => ({ ...i, total_price: Math.abs(Number(i.total_price) || 0) }))
+    .filter((i) => !/refund|return\s*total|balance/i.test(i.description || ""));
+  findReturnCandidates(d);
+  const best = confidentMatch(d.candidates);
+  if (best) linkReturn(d, best);
+  d.note = best
+    ? `Read as a return. It's linked to your ${storeName(best.receipt)} purchase from ${fmtShort(fromDay(best.receipt.date))} (${best.reasons.join(", ")}). The refund is taken off your spending.`
+    : d.candidates.length ? "Read as a return. Pick the purchase it belongs to below, so the refund comes off the right items."
+      : "Read as a return. No matching purchase was found, but the refund is still taken off your spending. You can link one below.";
+  return true;
+}
+
+function findReturnCandidates(d) {
+  d.candidates = findPurchase(
+    { id: d.existing?.id, merchant: d.merchant, date: fromDay(d.date), total: Number(d.total) || 0, items: (d.items || []).filter((i) => !i.removed), info: d.returnInfo || {} },
+    state.receipts, itemsOfReceipt, returnedItemIds(d.existing?.id),
+  );
+}
+
+/** Links a return to a purchase: same category, and each returned item takes the purchase item's type. */
+function linkReturn(d, cand) {
+  const r = cand.receipt;
+  d.returnOf = r.id;
+  d.category = categoryOf(r);
+  if (r.trip_id) { d.tripId = r.trip_id; d.tripAuto = false; }
+  const orig = itemsOfReceipt(r.id);
+  for (const it of d.items || []) { delete it.return_of_item; delete it.matchName; }
+  const matched = cand.matched?.length ? cand.matched : matchItems((d.items || []).filter((i) => !i.removed), orig, returnedItemIds(d.existing?.id));
+  const live = (d.items || []).filter((i) => !i.removed);
+  for (const m of matched) {
+    const it = live[m.ret], o = orig[m.orig];
+    if (!it || !o) continue;
+    it.return_of_item = o.id; it.item_type = o.item_type; it.matchName = o.description;
+  }
+  // A refund with no item lines (an email, say): add the items it pays back.
+  if (!live.length && cand.byAmount?.length) {
+    d.items = cand.byAmount.map((k) => ({ description: orig[k].description, quantity: orig[k].quantity ?? null, total_price: Math.abs(Number(orig[k].total_price) || 0),
+      item_type: orig[k].item_type, return_of_item: orig[k].id, matchName: orig[k].description }));
+  }
+  if (orig.length && !ITEMIZED.has(d.category)) d.keepItems = true;
+}
+
+function unlinkReturn(d) {
+  d.returnOf = null;
+  for (const it of d.items || []) { delete it.return_of_item; delete it.matchName; }
+}
+
+/** Looks for the original receipt number (printed on the return) in the scanned text of saved receipts. */
+async function linkByReceiptNumber(d) {
+  const ref = d.returnInfo?.originalRef;
+  if (!d.isReturn || d.returnOf || !ref || String(ref).length < 4) return;
+  try {
+    const { data } = await sb.from("receipts").select("id,merchant,date").ilike("raw_text", `%${ref}%`).limit(5);
+    const hits = (data || []).filter((x) => x.id !== d.existing?.id && (!d.merchant || sameStore(d.merchant, x.merchant) || String(ref).length >= 8));
+    if (hits.length !== 1 || draft !== d || d.returnOf) return;
+    const r = state.receipts.find((x) => x.id === hits[0].id);
+    if (!r || isReturnRow(r)) return;
+    const cand = (d.candidates || []).find((c) => c.receipt.id === r.id) || { receipt: r, matched: null, byAmount: [], reasons: [] };
+    linkReturn(d, cand);
+    d.note = `Read as a return. Linked to your ${storeName(r)} purchase from ${fmtShort(fromDay(r.date))}: its receipt number ${ref} is printed on the return.`;
+    refreshReturnUI();
+    toast(`Linked to ${storeName(r)} · ${fmtShort(fromDay(r.date))} (same receipt number)`);
+  } catch { /* fine: it can still be linked by hand */ }
+}
+
+function returnBlock(d) {
+  if (!d.isReturn) return "";
+  const linked = d.returnOf && state.receipts.find((r) => r.id === d.returnOf);
+  let html = `<div class="section-title">Returned from</div>`;
+  if (linked) {
+    const matched = (d.items || []).filter((i) => !i.removed && i.return_of_item).length;
+    html += `<div class="form"><div class="field link-card">${badge(categoryOf(linked))}<span class="grow"><b>${esc(storeName(linked))}</b>
+      <span class="small muted">${fmtLong(fromDay(linked.date))} · ${money(linked.total)}${matched ? ` · ${matched} ${matched === 1 ? "item" : "items"} matched` : ""}</span></span>
+      <button class="link" data-action="return-pick">Change</button></div></div>
+      <p class="footnote">The refund comes off ${esc(CATEGORIES[categoryOf(linked)].title)}${matched ? " and off the matched items' types" : ""}. The purchase shows this return too.</p>`;
+  } else {
+    const c = d.candidates || [];
+    html += `<div class="form">${c.length ? c.map((x) => `<button class="field link-card" data-action="return-link" data-id="${esc(x.receipt.id)}">${badge(categoryOf(x.receipt))}
+        <span class="grow"><b>${esc(storeName(x.receipt))}</b><span class="small muted">${fmtShort(fromDay(x.receipt.date))} · ${money(x.receipt.total)} · ${esc(x.reasons.join(", "))}</span></span>
+        <span class="link">Link</span></button>`).join("")
+      : `<div class="field"><span class="small muted">No purchase found from ${esc(d.merchant || "this store")} yet.</span></div>`}
+      <button class="field link" data-action="return-pick" style="width:100%">${icon("search")} Find the purchase…</button></div>
+      <p class="footnote">Not linked yet. The refund still comes off your spending this month.</p>`;
+  }
+  return html;
+}
+
+function refreshReturnUI() {
+  const box = $("#f-return");
+  if (box && draft) box.innerHTML = returnBlock(draft);
+  document.querySelectorAll("#f-cat button").forEach((b) => b.classList.toggle("on", b.dataset.cat === draft?.category));
+  const label = $("#f-total-label");
+  if (label) label.innerHTML = draft?.isReturn ? "<b>Refund</b>" : "<b>Total</b>";
+  refreshItemsEditor();
+}
+
+/** A searchable list of purchases to link a return to. */
+function openReturnPicker(query = "") {
+  if (!draft) return;
+  const store = draft.merchant || "";
+  const q = query.trim().toLowerCase();
+  const list = state.receipts.filter((r) => !isReturnRow(r) && r.id !== draft.existing?.id)
+    .filter((r) => (q ? `${storeName(r)} ${r.date} ${Number(r.total).toFixed(2)} ${itemsOfReceipt(r.id).map((i) => i.description).join(" ")}`.toLowerCase().includes(q)
+      : !store || sameStore(store, r.merchant)))
+    .slice(0, 40);
+  const pickerSheet = $("#picker");
+  const html = `<div class="picker-card"><div class="sheet-bar"><button class="link" data-action="picker-close">Back</button><h2>Which purchase?</h2>
+      <button class="link danger" data-action="return-unlink">No receipt</button></div>
+    <label class="search">${icon("search")}<input id="picker-search" type="search" placeholder="Store, item, amount or date" value="${esc(query)}"></label>
+    ${!q && store ? `<p class="small muted" style="margin:0 4px 8px">Showing ${esc(store)} purchases. Search to see others.</p>` : ""}
+    <div class="list">${list.map((r) => `<button class="item" data-action="return-link" data-id="${esc(r.id)}">${badge(categoryOf(r))}
+      <span class="grow"><div class="title">${esc(storeName(r))}</div><div class="small muted">${fmtShort(fromDay(r.date))} · ${itemsOfReceipt(r.id).length} items${returnsOf(r.id).length ? " · has a return" : ""}</div></span>
+      <span class="amt">${money(r.total)}</span></button>`).join("") || `<div class="item"><span class="muted small">No purchases found.</span></div>`}</div></div>`;
+  pickerSheet.innerHTML = html;
+  pickerSheet.hidden = false;
+}
+function closeReturnPicker() { const p = $("#picker"); p.hidden = true; p.innerHTML = ""; }
+
+function chooseReturnPurchase(id) {
+  if (!draft) return;
+  readDraftBasics();
+  findReturnCandidates(draft);
+  const r = state.receipts.find((x) => x.id === id);
+  if (!r) return;
+  const cand = draft.candidates.find((c) => c.receipt.id === id) || { receipt: r, matched: null, byAmount: [], reasons: [] };
+  linkReturn(draft, cand);
+  closeReturnPicker();
+  refreshReturnUI();
+}
+
+/** Keeps what was typed (store, date, refund) before the return section is redrawn. */
+function readDraftBasics() {
+  if (!draft) return;
+  draft.merchant = $("#f-merchant")?.value ?? draft.merchant;
+  draft.date = $("#f-date")?.value || draft.date;
+  const t = parseAmount($("#f-total")?.value);
+  if (t != null) draft.total = Math.abs(t);
+  draft.category = $("#f-cat .on")?.dataset.cat || draft.category;
+}
+
+function toggleReturn(on) {
+  if (!draft) return;
+  readDraftBasics();
+  draft.isReturn = on;
+  if (on) {
+    draft.returnInfo ||= {};
+    findReturnCandidates(draft);
+    const best = confidentMatch(draft.candidates);
+    if (best && !draft.returnOf) linkReturn(draft, best);
+  } else unlinkReturn(draft);
+  refreshReturnUI();
+}
+
+/** On a purchase: its returns, the items that went back, and what was really spent. */
+function detailReturns(r) {
+  if (isReturnRow(r)) {
+    const orig = r.return_of && state.receipts.find((x) => x.id === r.return_of);
+    return `<div class="section-title">Return</div><div class="form">
+      ${orig ? `<button class="field link-card" data-action="open" data-id="${esc(orig.id)}">${badge(categoryOf(orig))}<span class="grow"><b>Returned from ${esc(storeName(orig))}</b>
+        <span class="small muted">Bought ${fmtLong(fromDay(orig.date))} · ${money(orig.total)}</span></span>${icon("right")}</button>`
+        : `<div class="field"><span class="small muted">Not linked to a purchase. Tap Edit to link it.</span></div>`}</div>`;
+  }
+  const rets = returnsOf(r.id);
+  if (!rets.length) return "";
+  const back = rets.reduce((s, x) => s + Math.abs(Number(x.total) || 0), 0);
+  return `<div class="section-title">Returns</div><div class="form">
+    ${rets.map((x) => `<button class="field link-card" data-action="open" data-id="${esc(x.id)}"><span class="ret-badge">${icon("undo")}</span><span class="grow"><b>Returned ${fmtShort(fromDay(x.date))}</b>
+      <span class="small muted">${esc(itemsOfReceipt(x.id).map((i) => i.description).join(", ") || "Refund")}</span></span><span class="num">${money(x.total)}</span></button>`).join("")}
+    <div class="field"><label><b>Spent after returns</b></label><span style="flex:1;text-align:right" class="num"><b>${money(Number(r.total) - back)}</b></span></div></div>`;
+}
+
+function returnAction(action, el) {
+  switch (action) {
+    case "return-toggle": toggleReturn(el.checked); return true;
+    case "return-pick": readDraftBasics(); openReturnPicker(); return true;
+    case "return-link": chooseReturnPurchase(el.dataset.id); return true;
+    case "return-unlink": unlinkReturn(draft); closeReturnPicker(); refreshReturnUI(); return true;
+    case "picker-close": closeReturnPicker(); return true;
+  }
+  return false;
+}
+
+sheet.addEventListener("change", (event) => {
+  if (!draft?.isReturn || draft.returnOf || !["f-merchant", "f-date", "f-total"].includes(event.target.id)) return;
+  readDraftBasics();
+  findReturnCandidates(draft);
+  const best = confidentMatch(draft.candidates);
+  if (best) linkReturn(draft, best);
+  refreshReturnUI();
+});
+
+document.addEventListener("input", (event) => {
+  if (event.target.id === "picker-search") {
+    const v = event.target.value, pos = event.target.selectionStart;
+    openReturnPicker(v);
+    const box = $("#picker-search");
+    box.focus();
+    try { box.setSelectionRange(pos, pos); } catch {}
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// Trips: flights and hotels, plus everything else bought on the trip
+// ─────────────────────────────────────────────────────────────
+
+const TRIP_COLUMNS = "id,name,destination,start_date,end_date,notes,added_by,created_at,updated_at";
+const TRIP_BUCKETS = {
+  flights: { title: "Flights", icon: "plane", color: "var(--blue)" },
+  hotels: { title: "Hotels & stays", icon: "bed", color: "var(--purple)" },
+  transport: { title: "Car, rides, trains & gas", icon: "car", color: "var(--orange)" },
+  restaurants: { title: "Restaurants & delivery", icon: "food", color: "var(--accent)" },
+  food: { title: "Groceries & snacks", icon: "cart", color: "var(--green)" },
+  liquor: { title: "Liquor & wine", icon: "wine", color: "var(--wine)" },
+  gifts: { title: "Gifts", icon: "gift", color: "var(--pink)" },
+  online: { title: "Online purchases", icon: "globe", color: "var(--teal)" },
+  shopping: { title: "Shopping", icon: "shirt", color: "#b8863b" },
+  activities: { title: "Tours & activities", icon: "ticket", color: "#6f9a55" },
+  pharmacy: { title: "Pharmacy & doctors", icon: "pill", color: "var(--red)" },
+  other: { title: "Other", icon: "bag", color: "var(--muted)" },
+};
+const TRIP_BUCKET_KEYS = Object.keys(TRIP_BUCKETS);
+const TRAVEL_TO_BUCKET = { flights: "flights", fees: "flights", hotels: "hotels", transport: "transport", activities: "activities", other: "other" };
+
+const tripOf = (id) => state.trips.find((t) => t.id === id);
+const receiptsOnTrip = (id) => state.receipts.filter((r) => r.trip_id === id);
+const tripNights = (t) => Math.max(0, Math.round((fromDay(t.end_date) - fromDay(t.start_date)) / 86400000));
+const tripDates = (t) => {
+  const a = fromDay(t.start_date), b = fromDay(t.end_date);
+  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate() ? fmtShort(a)
+    : `${fmtShort(a)} – ${fmtShort(b)}${b.getFullYear() !== new Date().getFullYear() ? `, ${b.getFullYear()}` : ""}`;
+};
+
+function isOnline(r) {
+  return /^Amazon order/i.test(r.notes || "") || /amazon|etsy|ebay|shop\.app|\.com$/i.test(r.merchant || "") || fileExt(r.image_path) === "html";
+}
+
+/** What a receipt counts as on a trip. */
+function tripBucket(r) {
+  if (r.trip_kind && TRIP_BUCKETS[r.trip_kind]) return r.trip_kind;
+  if (/\bgifts?\b/i.test(r.notes || "")) return "gifts";
+  if (LIQUOR_STORE.test(r.merchant || "")) return "liquor";
+  const c = categoryOf(r);
+  if (c === "travel") return TRAVEL_TO_BUCKET[travelKind(`${r.merchant || ""} ${r.notes || ""}`)] || "other";
+  if (c === "restaurant" || c === "delivery") return "restaurants";
+  if (c === "grocery") return "food";
+  if (c === "gas") return "transport";
+  if (c === "pharmacy") return "pharmacy";
+  if (isOnline(r)) return "online";
+  if (c === "shopping" || c === "houseware") return "shopping";
+  return "other";
+}
+
+/** A trip's total and its split: flights and hotels on their own lines, then everything else. */
+function tripCost(trip) {
+  const rs = receiptsOnTrip(trip.id);
+  const by = {}, count = {};
+  const add = (k, v) => { by[k] = (by[k] || 0) + v; };
+  for (const r of rs) {
+    const total = Number(r.total) || 0;
+    const items = categoryOf(r) === "travel" && !r.trip_kind ? itemsOfReceipt(r.id) : [];
+    if (items.length) {
+      // A travel package (flight + hotel): split it by its lines; taxes and fees follow the biggest line.
+      let sum = 0, big = null;
+      for (const i of items) {
+        const k = TRAVEL_TO_BUCKET[i.item_type] || "other";
+        const v = Number(i.total_price) || 0;
+        add(k, v); sum += v;
+        if (!big || Math.abs(v) > Math.abs(big.v)) big = { k, v };
+      }
+      if (big && Math.abs(total - sum) > 0.005) add(big.k, total - sum);
+      count[big?.k || "other"] = (count[big?.k || "other"] || 0) + 1;
+    } else {
+      const k = tripBucket(r);
+      add(k, total);
+      count[k] = (count[k] || 0) + 1;
+    }
+  }
+  const total = rs.reduce((s, r) => s + (Number(r.total) || 0), 0);
+  return { total, by, count, receipts: rs };
+}
+
+function renderTrips() {
+  let html = `<div class="top"><div><h1>Trips</h1>${liveBadge()}</div>
+    <button class="add-btn" data-action="trip-new" aria-label="New trip">${icon("plus")}</button></div>`;
+  if (state.tripsError) {
+    html += `<div class="hint"><b>One more setup step:</b> in Supabase, open <b>SQL Editor</b>, paste the file <b>trips.sql</b> and click <b>Run</b>. Then reopen the app.<br><span class="small muted">${esc(state.tripsError)}</span></div>`;
+  }
+  const trips = [...state.trips].sort((a, b) => (a.start_date < b.start_date ? 1 : -1));
+  if (!trips.length) {
+    return html + `<div class="card empty">${icon("luggage")}<h3>No trips yet</h3>
+      <p class="muted small">Make a trip with its dates. Track It gathers the flights, hotels, restaurants, groceries, liquor, gifts and online orders from those days, so you see what the whole trip cost.</p>
+      <button class="btn" data-action="trip-new">${icon("plus")} New Trip</button></div>`;
+  }
+  const year = new Date().getFullYear();
+  const thisYear = trips.filter((t) => fromDay(t.start_date).getFullYear() === year);
+  const yearTotal = thisYear.reduce((s, t) => s + tripCost(t).total, 0);
+  html += `<div class="tiles"><div class="tile"><span>Trips in ${year}</span><b>${thisYear.length}</b></div>
+    <div class="tile"><span>Spent on trips in ${year}</span><b>${money(yearTotal)}</b></div></div>`;
+  for (const t of trips) {
+    const c = tripCost(t);
+    const nights = tripNights(t);
+    const keys = TRIP_BUCKET_KEYS.filter((k) => (c.by[k] || 0) > 0);
+    html += `<button class="card trip-card" data-action="trip-open" data-id="${esc(t.id)}">
+      <div class="row"><div><h2>${esc(t.name)}</h2><div class="small muted">${t.destination ? `${esc(t.destination)} · ` : ""}${tripDates(t)}${nights ? ` · ${nights} ${nights === 1 ? "night" : "nights"}` : ""}</div></div>
+      <div class="num" style="text-align:right"><b class="trip-total">${money(c.total)}</b><div class="small muted">${c.receipts.length} receipts</div></div></div>
+      ${c.total > 0 ? `<div class="stack-bar" style="margin-top:12px">${keys.map((k) => `<i style="width:${(c.by[k] / c.total) * 100}%;background:${TRIP_BUCKETS[k].color}"></i>`).join("")}</div>` : ""}
+      <div class="trip-mini">${["flights", "hotels"].map((k) => `<span>${icon(TRIP_BUCKETS[k].icon)} ${TRIP_BUCKETS[k].title.split(" ")[0]} <b>${money(c.by[k] || 0)}</b></span>`).join("")}
+        <span>${icon("food")} Food <b>${money((c.by.restaurants || 0) + (c.by.food || 0))}</b></span></div>
+    </button>`;
+  }
+  return html;
+}
+
+function openTrip(id) {
+  const t = tripOf(id);
+  if (!t) return;
+  const c = tripCost(t);
+  const nights = tripNights(t), days = nights + 1;
+  const keys = TRIP_BUCKET_KEYS.filter((k) => Math.abs(c.by[k] || 0) > 0.004);
+  const groups = new Map();
+  for (const r of c.receipts) {
+    const k = categoryOf(r) === "travel" && itemsOfReceipt(r.id).length && !r.trip_kind ? TRAVEL_TO_BUCKET[itemsOfReceipt(r.id)[0].item_type] || "other" : tripBucket(r);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  openSheet(`<div class="inner">
+    <div class="sheet-bar"><button class="link" data-action="close">Close</button><h2>${esc(t.name)}</h2><button class="link" data-action="trip-edit" data-id="${esc(t.id)}">Edit</button></div>
+    <div class="card hero"><div class="muted small">${t.destination ? `${esc(t.destination)} · ` : ""}${tripDates(t)}${nights ? ` · ${nights} ${nights === 1 ? "night" : "nights"}` : ""}</div>
+      <div class="big">${money(c.total)}</div>
+      <div class="small muted">Whole trip · ${money(c.total / days)} a day${nights && c.by.hotels ? ` · hotel ${money(c.by.hotels / nights)} a night` : ""}</div>
+      ${c.total > 0 ? `<div class="stack-bar" style="margin-top:12px">${keys.filter((k) => c.by[k] > 0).map((k) => `<i style="width:${(c.by[k] / c.total) * 100}%;background:${TRIP_BUCKETS[k].color}"></i>`).join("")}</div>` : ""}
+    </div>
+    <div class="card"><h2>What it cost</h2>
+      ${keys.length ? keys.map((k) => `<div class="cat-row"><div class="row"><span class="cat-name" style="color:${TRIP_BUCKETS[k].color}">${icon(TRIP_BUCKETS[k].icon)}${TRIP_BUCKETS[k].title}</span>
+        <span class="num"><b>${money(c.by[k])}</b>${c.total > 0 && c.by[k] > 0 ? ` <span class="muted small">${Math.round((c.by[k] / c.total) * 100)}%</span>` : ""}</span></div></div>`).join("")
+        : `<p class="small muted">No receipts on this trip yet.</p>`}
+    </div>
+    <button class="btn secondary" data-action="trip-pick" data-id="${esc(t.id)}">${icon("plus")} Add receipts from these dates</button>
+    ${[...groups.entries()].sort((a, b) => TRIP_BUCKET_KEYS.indexOf(a[0]) - TRIP_BUCKET_KEYS.indexOf(b[0])).map(([k, list]) => `<div class="section-title">${TRIP_BUCKETS[k].title}</div>
+      <div class="list">${list.sort(byNewest).map((r) => `<button class="item" data-action="open" data-id="${esc(r.id)}">${badge(categoryOf(r))}
+        <span class="grow"><div class="title">${esc(storeName(r))}</div><div class="small muted">${fmtShort(fromDay(r.date))}${r.notes ? ` · ${esc(String(r.notes).slice(0, 40))}` : ""}</div></span>
+        ${amountLine(r)}</button>`).join("")}</div>`).join("")}
+    ${t.notes ? `<div class="section-title">Notes</div><div class="card">${esc(t.notes)}</div>` : ""}
+    <p class="footnote">Flights and hotels booked before the trip count too: tap <b>Add receipts from these dates</b> and tick them under "Booked before the trip". To mark something as a gift, open the receipt, tap Edit and set <b>On the trip, counts as</b> to Gifts (or write "gift" in its notes).</p>
+  </div>`);
+}
+
+function openTripEditor(id) {
+  const t = id ? tripOf(id) : null;
+  const today = toDay(new Date());
+  openSheet(`<div class="inner">
+    <div class="sheet-bar"><button class="link" data-action="close">Cancel</button><h2>${t ? "Edit Trip" : "New Trip"}</h2><button class="link" data-action="trip-save" data-id="${esc(t?.id || "")}"><b>Save</b></button></div>
+    <div class="form">
+      <div class="field"><label>Name</label><input id="t-name" placeholder="e.g. Miami for Jaslin's birthday" value="${esc(t?.name || "")}" autocapitalize="words"></div>
+      <div class="field"><label>Where</label><input id="t-dest" placeholder="City or place" value="${esc(t?.destination || "")}" autocapitalize="words"></div>
+      <div class="field"><label>Leave</label><input id="t-start" type="date" value="${esc(t?.start_date || today)}"></div>
+      <div class="field"><label>Return</label><input id="t-end" type="date" value="${esc(t?.end_date || today)}"></div>
+    </div>
+    <div class="section-title">Notes</div>
+    <div class="form"><div class="field"><textarea id="t-notes" placeholder="Optional">${esc(t?.notes || "")}</textarea></div></div>
+    <p class="footnote">${t ? "" : "After saving, you'll pick the receipts from these dates (and flights or hotels booked earlier)."}</p>
+    <p id="t-error" class="error" hidden></p>
+    <p></p><button class="btn" data-action="trip-save" data-id="${esc(t?.id || "")}">Save</button>
+    ${t ? `<p></p><button class="btn danger" data-action="trip-delete" data-id="${esc(t.id)}">Delete Trip</button>` : ""}
+  </div>`);
+}
+
+async function saveTrip(id) {
+  const name = $("#t-name")?.value.trim();
+  const start = $("#t-start")?.value, end = $("#t-end")?.value;
+  const err = $("#t-error");
+  const fail = (m) => { err.textContent = m; err.hidden = false; };
+  if (!name) return fail("Give the trip a name.");
+  if (!start || !end || end < start) return fail("Check the dates: the return can't be before you leave.");
+  const row = { name, destination: $("#t-dest")?.value.trim() || null, start_date: start, end_date: end, notes: clean($("#t-notes")?.value.trim() || "") || null };
+  showBusy("Saving…");
+  try {
+    let saved;
+    if (id) {
+      const { error } = await sb.from("trips").update(row).eq("id", id);
+      if (error) throw error;
+      saved = { ...tripOf(id), ...row };
+    } else {
+      saved = { id: crypto.randomUUID(), ...row, added_by: whoAmI() || null, created_at: new Date().toISOString() };
+      const { error } = await sb.from("trips").insert(saved);
+      if (error) throw error;
+    }
+    upsertTripLocal(saved);
+    hideBusy();
+    render();
+    if (id) openTrip(id); else openTripPicker(saved.id, true);
+  } catch (error) {
+    hideBusy();
+    fail(/trips|trip_id/.test(error.message || "") ? "Run trips.sql in Supabase first (SQL Editor → paste → Run)." : `Couldn't save: ${error.message}`);
+  }
+}
+
+function upsertTripLocal(t) {
+  const i = state.trips.findIndex((x) => x.id === t.id);
+  if (i >= 0) state.trips[i] = { ...state.trips[i], ...t }; else state.trips.push(t);
+  saveCache();
+}
+
+async function deleteTrip(id) {
+  const t = tripOf(id);
+  if (!t || !confirm(`Delete the trip "${t.name}"? Its receipts stay saved; they just won't be part of a trip.`)) return;
+  const { error } = await sb.from("trips").delete().eq("id", id);
+  if (error) { toast(`Couldn't delete: ${error.message}`); return; }
+  state.trips = state.trips.filter((x) => x.id !== id);
+  for (const r of state.receipts) if (r.trip_id === id) r.trip_id = null;
+  saveCache();
+  closeSheet();
+  render();
+  toast("Trip deleted");
+}
+
+// ── Choosing a trip's receipts
+
+let tripPicking = null;   // { id, checked: Set }
+
+function openTripPicker(id, isNew = false) {
+  const t = tripOf(id);
+  if (!t) return;
+  const start = fromDay(t.start_date), end = fromDay(t.end_date);
+  const from = new Date(start); from.setDate(from.getDate() - 2);
+  const to = new Date(end); to.setDate(to.getDate() + 2);
+  const booked = new Date(start); booked.setDate(booked.getDate() - 240);
+  const free = (r) => !r.trip_id || r.trip_id === id;
+  const during = state.receipts.filter((r) => free(r) && fromDay(r.date) >= from && fromDay(r.date) <= to).sort(byNewest);
+  const before = state.receipts.filter((r) => free(r) && !during.includes(r) && fromDay(r.date) >= booked && fromDay(r.date) < from
+    && (categoryOf(r) === "travel" || r.trip_id === id)).sort(byNewest);
+  const inDates = (r) => fromDay(r.date) >= start && fromDay(r.date) <= end;
+  tripPicking = { id, checked: new Set(state.receipts.filter((r) => r.trip_id === id || (isNew && (inDates(r) && free(r)))).map((r) => r.id)) };
+  const row = (r) => `<label class="item pick-row"><input type="checkbox" data-trip-pick="${esc(r.id)}" ${tripPicking.checked.has(r.id) ? "checked" : ""}>
+    ${badge(categoryOf(r))}<span class="grow"><div class="title">${esc(storeName(r))}</div><div class="small muted">${fmtShort(fromDay(r.date))} · ${CATEGORIES[categoryOf(r)].title}</div></span>
+    ${amountLine(r)}</label>`;
+  const p = $("#picker");
+  p.innerHTML = `<div class="picker-card"><div class="sheet-bar"><button class="link" data-action="picker-close">Cancel</button><h2>${esc(t.name)}</h2>
+      <button class="link" data-action="trip-pick-save"><b>Done</b></button></div>
+    <p class="small muted" style="margin:0 4px 10px">Tick everything that was part of the trip. ${isNew ? "Receipts from the trip's dates are ticked for you." : ""}</p>
+    <div class="section-title">During the trip · ${tripDates(t)}</div>
+    <div class="list">${during.map(row).join("") || `<div class="item"><span class="muted small">No receipts from these dates yet.</span></div>`}</div>
+    ${before.length ? `<div class="section-title">Booked before the trip (flights, hotels, cars)</div><div class="list">${before.map(row).join("")}</div>` : ""}
+    <p></p><button class="btn" data-action="trip-pick-save">Done</button></div>`;
+  p.hidden = false;
+  p.scrollTop = 0;
+}
+
+async function saveTripPicks() {
+  if (!tripPicking) return;
+  const { id, checked } = tripPicking;
+  const now = new Set(state.receipts.filter((r) => r.trip_id === id).map((r) => r.id));
+  const add = [...checked].filter((x) => !now.has(x));
+  const remove = [...now].filter((x) => !checked.has(x));
+  showBusy("Saving…");
+  try {
+    if (add.length) { const { error } = await sb.from("receipts").update({ trip_id: id }).in("id", add); if (error) throw error; }
+    if (remove.length) { const { error } = await sb.from("receipts").update({ trip_id: null, trip_kind: null }).in("id", remove); if (error) throw error; }
+    for (const r of state.receipts) {
+      if (add.includes(r.id)) r.trip_id = id;
+      if (remove.includes(r.id)) { r.trip_id = null; r.trip_kind = null; }
+    }
+    saveCache();
+    hideBusy();
+    closeReturnPicker();
+    tripPicking = null;
+    render();
+    openTrip(id);
+  } catch (error) {
+    hideBusy();
+    toast(`Couldn't save: ${error.message}`);
+  }
+}
+
+/** The trip a new receipt most likely belongs to: one whose dates include it. */
+function tripForDate(day) {
+  const d = fromDay(day);
+  return state.trips.find((t) => d >= fromDay(t.start_date) && d <= fromDay(t.end_date)) || null;
+}
+
+function tripFields(d) {
+  if (!state.trips.length || state.tripsError) return "";
+  const kinds = [["", "Work it out"], ...TRIP_BUCKET_KEYS.map((k) => [k, TRIP_BUCKETS[k].title])];
+  return `<div class="field"><label>${icon("luggage")} Trip</label><select id="f-trip">
+      <option value="">Not part of a trip</option>${[...state.trips].sort((a, b) => (a.start_date < b.start_date ? 1 : -1)).map((t) =>
+        `<option value="${esc(t.id)}" ${d.tripId === t.id ? "selected" : ""}>${esc(t.name)} · ${tripDates(t)}</option>`).join("")}</select></div>
+    <div class="field" id="f-trip-kind-row" ${d.tripId ? "" : "hidden"}><label>On the trip, counts as</label><select id="f-trip-kind">
+      ${kinds.map(([k, t]) => `<option value="${k}" ${(d.tripKind || "") === k ? "selected" : ""}>${t}</option>`).join("")}</select></div>`;
+}
+
+function tripAction(action, el) {
+  switch (action) {
+    case "trip-new": openTripEditor(null); return true;
+    case "trip-edit": openTripEditor(el.dataset.id); return true;
+    case "trip-save": saveTrip(el.dataset.id || null); return true;
+    case "trip-delete": deleteTrip(el.dataset.id); return true;
+    case "trip-open": openTrip(el.dataset.id); return true;
+    case "trip-pick": openTripPicker(el.dataset.id); return true;
+    case "trip-pick-save": saveTripPicks(); return true;
+  }
+  return false;
+}
+
+document.addEventListener("change", (event) => {
+  const t = event.target;
+  if (t.dataset?.tripPick && tripPicking) { if (t.checked) tripPicking.checked.add(t.dataset.tripPick); else tripPicking.checked.delete(t.dataset.tripPick); }
+  if (t.id === "f-trip") { const row = $("#f-trip-kind-row"); if (row) row.hidden = !t.value; if (draft) draft.tripId = t.value || null; }
+  if (t.id === "f-date" && draft && !draft.existing && draft.tripAuto !== false && $("#f-trip")) {
+    const trip = tripForDate(t.value);
+    draft.tripId = trip?.id || null;
+    $("#f-trip").value = draft.tripId || "";
+    const row = $("#f-trip-kind-row"); if (row) row.hidden = !draft.tripId;
+  }
+});
+
+// ─────────────────────────────────────────────────────────────
+// Privacy cleanup: removes card, bank, account and ID numbers from anything saved before the filter existed
+// ─────────────────────────────────────────────────────────────
+
+const PRIVACY_VERSION = "1";
+
+async function privacyCleanup(manual = false) {
+  if (!manual && localStorage.getItem("rk-privacy") === PRIVACY_VERSION) return;
+  if (manual) showBusy("Cleaning up…");
+  let changed = 0, filesRemoved = 0;
+  const bucket = sb.storage.from(CONFIG.imageBucket);
+  try {
+    // Receipts: scanned text, notes, and files that show account numbers
+    for (let from = 0; ; from += 500) {
+      const { data, error } = await sb.from("receipts").select("id,raw_text,notes,image_path").range(from, from + 499);
+      if (error) throw error;
+      for (const r of data || []) {
+        const fix = {};
+        const raw = clean(r.raw_text || ""), notes = clean(r.notes || "");
+        if ((r.raw_text || "") !== raw) fix.raw_text = raw || null;
+        if ((r.notes || "") !== notes) fix.notes = notes || null;
+        if (r.image_path && r.raw_text && riskyDocument(r.raw_text)) {
+          await bucket.remove([r.image_path, `${r.id}/thumbnail.jpg`]);
+          fix.image_path = null; filesRemoved++;
+        }
+        if (Object.keys(fix).length) {
+          const { error: e } = await sb.from("receipts").update(fix).eq("id", r.id);
+          if (!e) { changed++; const local = state.receipts.find((x) => x.id === r.id); if (local) Object.assign(local, fix); }
+        }
+      }
+      if ((data || []).length < 500) break;
+    }
+    // Item names
+    for (const i of state.items) {
+      const d = clean(i.description || "");
+      if (d !== (i.description || "")) { await sb.from("receipt_items").update({ description: d }).eq("id", i.id); i.description = d; changed++; }
+    }
+    // Inbox emails: clean the text; reviewed ones lose their stored copies
+    const inbox = await sb.from("inbox").select("id,status,body_text,html_path,files");
+    for (const m of inbox.data || []) {
+      const fix = {};
+      const body = clean(m.body_text || "");
+      if (m.status !== "new") {
+        const paths = [...(m.files || []).map((f) => f.path), m.html_path].filter(Boolean);
+        if (paths.length) { await bucket.remove(paths); filesRemoved += paths.length; fix.files = []; fix.html_path = null; }
+        if (m.body_text) fix.body_text = null;
+      } else if (body !== (m.body_text || "")) fix.body_text = body;
+      if (Object.keys(fix).length) { await sb.from("inbox").update(fix).eq("id", m.id); changed++; }
+    }
+    // Utility bills: the bill itself shows the account number
+    for (const b of state.homeBills) {
+      const fix = {};
+      if (b.file_path && b.source === "electric") { await bucket.remove([b.file_path]); fix.file_path = null; filesRemoved++; }
+      const notes = clean(b.notes || "");
+      if (notes !== (b.notes || "")) fix.notes = notes;
+      if (Object.keys(fix).length) { await sb.from("home_bills").update(fix).eq("id", b.id); Object.assign(b, fix); changed++; }
+    }
+    for (const t of state.trips) {
+      const notes = clean(t.notes || "");
+      if (notes !== (t.notes || "")) { await sb.from("trips").update({ notes }).eq("id", t.id); t.notes = notes; changed++; }
+    }
+    localStorage.setItem("rk-privacy", PRIVACY_VERSION);
+    saveCache();
+    if (manual) toast(changed || filesRemoved ? `Cleaned ${changed} ${changed === 1 ? "item" : "items"}${filesRemoved ? ` and removed ${filesRemoved} ${filesRemoved === 1 ? "file" : "files"}` : ""}` : "Nothing to clean: everything is already private");
+  } catch (error) {
+    if (manual) toast(`Couldn't finish the cleanup: ${error.message}`);
+  } finally {
+    if (manual) hideBusy();
+    requestRender();
+  }
+}
+
+// ─────────────────────────────────────────────────────────────
+// Rent tab: rent statement (rent, parking, water, sewer, HVAC, fees) and Pepco electricity
+// ─────────────────────────────────────────────────────────────
+
+const HOME_COLUMNS = "id,month,source,vendor,total,lines,usage_kwh,usage_last_year,avg_temp,avg_temp_last_year,service_start,service_end,statement_date,due_date,details,notes,file_path,added_by,created_at,updated_at";
+const HOME_SOURCES = { rent: "Rent statement", electric: "Pepco electric bill" };
+const HOME_SAVED = { rent: "rent statement", electric: "Pepco bill" };
+const UTILITY_KEYS = ["electric", "water", "sewer", "hvac", "trash", "fees", "other"];
+
+function homeMonthKey(d) { return toDay(startOfMonth(d)); }
+function billsIn(month) { return state.homeBills.filter((b) => sameMonth(fromDay(b.month), month)); }
+function billLines(b) { return Array.isArray(b.lines) ? b.lines : []; }
+const shortDay = (s) => (s ? fmtShort(fromDay(s)) : "");
+const kwhFmt = (n) => `${Math.round(Number(n) || 0).toLocaleString()} kWh`;
+
+function upsertHomeLocal(row) {
+  const i = state.homeBills.findIndex((b) => b.id === row.id);
+  if (i >= 0) state.homeBills[i] = { ...state.homeBills[i], ...row };
+  else state.homeBills.push(row);
+  state.homeBills.sort((a, b) => (a.month < b.month ? 1 : a.month > b.month ? -1 : a.source < b.source ? 1 : -1));
+  saveCache();
+}
+
+/** One line per kind, with the pieces that make it up (Water + Water Base, a parking credit…). */
+function homeBreakdown(bills) {
+  const rows = new Map();
+  for (const b of bills) {
+    for (const l of billLines(b)) {
+      const key = HOME_KINDS[l.key] ? l.key : "other";
+      const r = rows.get(key) || { key, total: 0, parts: [], periods: new Set() };
+      r.total = Math.round((r.total + Number(l.amount || 0)) * 100) / 100;
+      r.parts.push(l);
+      if (l.period) r.periods.add(l.period);
+      rows.set(key, r);
+    }
+  }
+  return HOME_KEYS.filter((k) => rows.has(k)).map((k) => rows.get(k));
+}
+
+function homeTrend(month, n = 12) {
+  const out = [];
+  for (let k = n - 1; k >= 0; k--) {
+    const m = addMonths(month, -k);
+    out.push({ month: m, ...homeTotals(billsIn(m)) });
+  }
+  return out;
+}
+
+function renderHome() {
+  const month = state.homeMonth;
+  const bills = billsIn(month);
+  const { total } = homeTotals(bills);
+  const prev = homeTotals(billsIn(addMonths(month, -1))).total;
+  const rent = bills.find((b) => b.source === "rent");
+  const elec = bills.find((b) => b.source === "electric");
+  const isCurrent = sameMonth(month, new Date());
+
+  let html = `<div class="top"><div><h1>Rent &amp; Bills</h1>${liveBadge()}</div>
+    <button class="add-btn" data-action="home-add" aria-label="Add a bill">${icon("plus")}</button></div>`;
+  if (state.homeError) {
+    html += `<div class="hint"><b>One more setup step:</b> in Supabase, open <b>SQL Editor</b>, paste the file <b>home_bills.sql</b> and click <b>Run</b>. Then reopen the app.<br><span class="small muted">${esc(state.homeError)}</span></div>`;
+  }
+  html += `<div class="month">
+    <button class="round" data-action="home-month" data-step="-1" aria-label="Previous month">${icon("left")}</button>
+    <strong>${fmtMonth(month)}</strong>
+    <button class="round" data-action="home-month" data-step="1" aria-label="Next month" ${isCurrent ? "disabled" : ""}>${icon("right")}</button>
+  </div>`;
+
+  html += `<div class="card hero"><div class="muted small">Home costs this month</div><div class="big">${money(total)}</div>`;
+  if (prev > 0 && total > 0) {
+    const diff = total - prev;
+    html += `<div class="small muted">${Math.abs(diff) < 0.005 ? "Same as" : `${money(Math.abs(diff))} ${diff > 0 ? "more than" : "less than"}`} ${fmtMonth(addMonths(month, -1)).split(" ")[0]} (${money(prev)})</div>`;
+  }
+  html += `<div class="home-status">
+    ${rent ? `<button class="chip done" data-action="home-open" data-id="${rent.id}">${icon("check")} Rent statement</button>`
+      : `<button class="chip" data-action="home-add" data-kind="rent">${icon("plus")} Rent statement</button>`}
+    ${elec ? `<button class="chip done" data-action="home-open" data-id="${elec.id}">${icon("check")} Pepco bill</button>`
+      : `<button class="chip" data-action="home-add" data-kind="electric">${icon("plus")} Pepco bill</button>`}
+  </div>`;
+  if (rent?.details?.payment) {
+    const p = rent.details.payment;
+    html += `<div class="small muted" style="margin-top:8px">Paid ${money(p.amount)} on ${shortDay(p.date)}${rent.details.checks ? " · matches the charges" : ""}</div>`;
+  }
+  html += `</div>`;
+
+  if (!bills.length) {
+    html += `<div class="card empty">${icon("building")}<h3>Nothing for ${fmtMonth(month).split(" ")[0]} yet</h3>
+      <p class="muted small">Add screenshots of the apartment's <b>Recent Activity</b> page and your <b>Pepco</b> bill (PDF or screenshot). Track It sorts out rent, parking, water, sewer, HVAC and electricity.</p>
+      <button class="btn" data-action="home-add">${icon("plus")} Add a Bill</button></div>`;
+  } else {
+    html += `<div class="card"><h2>Breakdown</h2>`;
+    for (const r of homeBreakdown(bills)) {
+      const k = HOME_KINDS[r.key];
+      const parts = r.parts.length > 1 ? r.parts.map((p) => `${p.amount < 0 ? "Credit" : esc(p.label)} ${money(p.amount)}`).join(" · ") : "";
+      const pct = total > 0 ? (r.total / total) * 100 : 0;
+      const periods = [...r.periods].map((p) => (/^\d{1,2}\/\d{4}$/.test(p) ? "" : p)).filter(Boolean);
+      html += `<div class="cat-row"><div class="row"><span class="cat-name" style="color:${k.color}">${icon(k.icon)}${k.title}</span>
+        <span class="num"><b>${money(r.total)}</b>${pct >= 1 ? ` <span class="muted small">${Math.round(pct)}%</span>` : ""}</span></div>
+        ${parts || periods.length ? `<div class="small muted">${[parts, periods.length ? `for ${periods.join(", ")}` : ""].filter(Boolean).join(" · ")}</div>` : ""}</div>`;
+    }
+    html += `</div>`;
+  }
+
+  if (elec) html += electricCard(elec);
+  const trend = homeTrend(month);
+  if (trend.some((t) => UTILITY_KEYS.some((k) => t.by[k] > 0))) html += `<div class="card"><h2>Utilities &amp; fees, last 12 months</h2>${homeTrendChart(trend)}
+    <p class="small muted" style="margin:8px 0 0">Rent and parking are left out so the smaller bills are easy to compare.</p></div>`;
+  const usage = electricHistory(month);
+  if (usage.some((u) => u.kwh != null)) html += `<div class="card"><h2>Electricity use, last 12 months</h2>${usageChart(usage)}</div>`;
+
+  const all = state.homeBills.slice(0, 12);
+  if (all.length) {
+    html += `<div class="card"><h2>Saved statements</h2>${all.map((b) => `<button class="row home-bill" data-action="home-open" data-id="${b.id}">
+      <span class="cat-name" style="color:${HOME_KINDS[b.source === "electric" ? "electric" : "rent"].color}">${icon(b.source === "electric" ? "bolt" : "building")}
+      <span class="menu-text"><span style="color:var(--text)">${esc(HOME_SOURCES[b.source] || "Bill")}</span><span class="small muted">${fmtMonth(fromDay(b.month))}${b.file_path ? " · file saved" : ""}</span></span></span>
+      <span class="num">${money(b.total)}</span></button>`).join("")}</div>`;
+  }
+  return html;
+}
+
+function electricCard(b) {
+  const d = b.details || {};
+  const kwh = Number(b.usage_kwh) || 0;
+  const days = d.days || (b.service_start && b.service_end ? Math.round((fromDay(b.service_end) - fromDay(b.service_start)) / 86400000) + 1 : null);
+  let html = `<div class="card"><h2>${icon("bolt")} Electricity · Pepco</h2>`;
+  if (kwh) {
+    const last = Number(b.usage_last_year) || 0;
+    const change = d.change_pct != null && last ? d.change_pct : last ? Math.round(((kwh - last) / last) * 100) : null;
+    html += `<div class="row"><div><div class="big" style="font-size:34px">${kwhFmt(kwh)}</div>
+      <div class="small muted">${d.bill_month ? `${fmtMonth(fromDay(d.bill_month))} use` : "Used"}${b.service_start ? ` · ${shortDay(b.service_start)} – ${shortDay(b.service_end)}` : ""}${days ? ` (${days} days)` : ""}</div></div>
+      ${change != null ? `<span class="pill ${change <= 0 ? "good" : "bad"}">${change > 0 ? "+" : ""}${change}% vs last year</span>` : ""}</div>`;
+    html += `<div class="stats">
+      ${last ? `<div><b>${kwhFmt(last)}</b><span>Same month last year</span></div>` : ""}
+      <div><b>${money(b.total / kwh)}</b><span>Per kWh, all in</span></div>
+      ${days ? `<div><b>${(kwh / days).toFixed(1)} kWh</b><span>Per day · ${money(b.total / days)}</span></div>` : ""}
+      ${b.avg_temp != null ? `<div><b>${Math.round(b.avg_temp)}°</b><span>Avg temp${b.avg_temp_last_year != null ? ` (last year ${Math.round(b.avg_temp_last_year)}°)` : ""}</span></div>` : ""}
+    </div>`;
+  }
+  const parts = [["Supply", d.supply, "var(--purple)"], ["Delivery", d.delivery, "var(--blue)"], ["Taxes & surcharges", d.taxes, "var(--muted)"]].filter((p) => p[1] > 0);
+  if (parts.length) {
+    const sum = parts.reduce((s, p) => s + p[1], 0);
+    html += `<div class="stack-bar">${parts.map((p) => `<i style="width:${(p[1] / sum) * 100}%;background:${p[2]}"></i>`).join("")}</div>
+      <div class="legend">${parts.map((p) => `<span><i style="background:${p[2]}"></i>${p[0]} ${money(p[1])}</span>`).join("")}</div>`;
+  }
+  html += `<div class="row small" style="margin-top:12px"><span class="muted">${b.due_date ? `Due ${fmtLong(fromDay(b.due_date))}` : ""}</span><b class="num">${money(b.total)}</b></div>`;
+  html += `<div class="row-btns"><button class="btn secondary" data-action="home-open" data-id="${b.id}">See the bill</button></div></div>`;
+  return html;
+}
+
+/** kWh by the month it was used (Pepco's bill month), with last year's figure from the same bill. */
+function electricHistory(month) {
+  const byUse = new Map();
+  for (const b of state.homeBills) {
+    if (b.source !== "electric" || b.usage_kwh == null) continue;
+    const used = b.details?.bill_month ? fromDay(b.details.bill_month) : addMonths(fromDay(b.month), -1);
+    byUse.set(homeMonthKey(used), b);
+  }
+  const out = [];
+  for (let k = 11; k >= 0; k--) {
+    const m = addMonths(month, -k - 1);
+    const b = byUse.get(homeMonthKey(m));
+    out.push({ month: m, kwh: b ? Number(b.usage_kwh) : null, last: b?.usage_last_year != null ? Number(b.usage_last_year) : null });
+  }
+  return out;
+}
+
+function homeTrendChart(trend) {
+  const W = 340, H = 180, L = 50, R = 6, T = 10, B = 22;
+  const util = (t) => UTILITY_KEYS.reduce((s, k) => s + Math.max(0, t.by[k] || 0), 0);
+  const top = niceMax(Math.max(...trend.map(util)));
+  const slot = (W - L - R) / trend.length;
+  const bw = Math.min(18, slot * 0.62);
+  const y = (v) => T + (1 - v / top) * (H - T - B);
+  let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Home costs by month">`;
+  for (const t of [0, top / 2, top]) {
+    svg += `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)"/>
+      <text x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${money(t).replace(/\.00$/, "")}</text>`;
+  }
+  const used = new Set();
+  trend.forEach((t, i) => {
+    const cx = L + slot * i + slot / 2;
+    let base = 0;
+    for (const k of UTILITY_KEYS) {
+      const v = t.by[k];
+      if (v > 0) {
+        used.add(k);
+        svg += `<rect x="${cx - bw / 2}" y="${y(base + v)}" width="${bw}" height="${Math.max(0, y(base) - y(base + v))}" fill="${HOME_KINDS[k].color}" rx="1.5"/>`;
+        base += v;
+      }
+    }
+    if (i % 2 === trend.length % 2 || trend.length <= 6) svg += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${t.month.toLocaleDateString(undefined, { month: "short" })}</text>`;
+  });
+  return svg + `</svg><div class="legend">${UTILITY_KEYS.filter((k) => used.has(k)).map((k) => `<span><i style="background:${HOME_KINDS[k].color}"></i>${HOME_KINDS[k].title}</span>`).join("")}</div>`;
+}
+
+function usageChart(usage) {
+  const W = 340, H = 170, L = 44, R = 6, T = 12, B = 22;
+  const top = niceMax(Math.max(...usage.map((u) => Math.max(u.kwh || 0, u.last || 0))));
+  const slot = (W - L - R) / usage.length;
+  const bw = Math.min(16, slot * 0.6);
+  const y = (v) => T + (1 - v / top) * (H - T - B);
+  let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Electricity use by month, with last year's use">`;
+  for (const t of [0, top / 2, top]) {
+    svg += `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${Math.round(t)}</text>`;
+  }
+  usage.forEach((u, i) => {
+    const cx = L + slot * i + slot / 2;
+    if (u.kwh != null) {
+      svg += `<rect x="${cx - bw / 2}" y="${y(u.kwh)}" width="${bw}" height="${y(0) - y(u.kwh)}" fill="var(--amber)" rx="2"/>`;
+      svg += `<text x="${cx}" y="${y(u.kwh) - 4}" text-anchor="middle" style="font-size:9px">${Math.round(u.kwh)}</text>`;
+    }
+    if (u.last != null) svg += `<line x1="${cx - bw / 2 - 2}" x2="${cx + bw / 2 + 2}" y1="${y(u.last)}" y2="${y(u.last)}" stroke="var(--text)" stroke-width="2" opacity="0.55"/>`;
+    if (i % 2 === 1) svg += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${u.month.toLocaleDateString(undefined, { month: "short" })}</text>`;
+  });
+  return svg + `</svg><div class="legend"><span><i style="background:var(--amber)"></i>kWh used</span><span><i style="background:var(--text);opacity:.55;height:3px;vertical-align:3px"></i>Same month last year</span></div>`;
+}
+
+// ── Adding a bill
+
+let homeKindWanted = null;
+
+function openHomeAddMenu(kind) {
+  homeKindWanted = kind || null;
+  const title = kind === "electric" ? "Add the Pepco bill" : kind === "rent" ? "Add the rent statement" : "Add a rent statement or Pepco bill";
+  openSheet(`<div class="menu-card"><div class="group">
+      <div class="menu-title">${title}</div>
+      <button data-action="home-pick" data-accept="shots">${icon("images")} <span class="menu-text"><span>Screenshots</span><span class="small muted">Pick one or more; they're joined top to bottom</span></span></button>
+      <button data-action="home-pick" data-accept="file">${icon("file")} <span class="menu-text"><span>PDF file</span><span class="small muted">For example the Pepco bill saved to Files</span></span></button>
+      <button data-action="home-pick" data-accept="camera">${icon("camera")} Take a Photo</button>
+      <button data-action="home-manual">${icon("pencil")} Enter Manually</button>
+    </div><button class="cancel" data-action="close">Cancel</button></div>`, "menu");
+}
+
+function pickHome(accept) {
+  const input = $("#pick-home");
+  input.value = "";
+  input.accept = accept === "file" ? "application/pdf,image/*" : "image/*";
+  input.multiple = accept === "shots";
+  if (accept === "camera") input.setAttribute("capture", "environment"); else input.removeAttribute("capture");
+  input.click();
+}
+
+async function handleHomeFiles(fileList) {
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  closeSheet();
+  const pdf = files.find((f) => /pdf/i.test(f.type) || /\.pdf$/i.test(f.name));
+  showBusy(pdf ? "Reading the bill…" : files.length > 1 ? `Joining ${files.length} screenshots…` : "Reading the bill…");
+  try {
+    let blob, ext, previewURL = null, text = "", how = "";
+    if (pdf) {
+      if (pdf.size > 4 * 1024 * 1024) throw new Error("that PDF is over 4 MB, too big for Azure's free reader");
+      blob = pdf; ext = "pdf";
+    } else {
+      const ordered = files.sort((a, b) => a.lastModified - b.lastModified || a.name.localeCompare(b.name, undefined, { numeric: true }));
+      const source = ordered.length > 1 ? (await stitchScreenshots(ordered)).blob : ordered[0];
+      const prepared = await prepareImage(source, ordered.length > 1 ? { width: 1100, height: 9800 } : { width: 1600, height: 6000 });
+      blob = prepared.blob; ext = "jpg"; previewURL = prepared.previewURL;
+    }
+    showBusy("Reading the bill…");
+    if (prefs.useAzure) {
+      try { text = (await readWithAzure(blob))?.text || ""; how = "Read by Azure."; }
+      catch (error) { how = `Smart reading wasn't available (${error.message}), so this was read on your phone.`; }
+    }
+    if (!text && ext !== "pdf") {
+      showBusy("Reading on your phone…");
+      text = (await readOnPhone(blob)).join("\n");
+      how ||= "Read on your phone.";
+    }
+    hideBusy();
+    openHomeEditor(homeDraftFromText(text, { blob, ext, previewURL, how }));
+  } catch (error) {
+    hideBusy();
+    toast(`Couldn't read that: ${error.message}`);
+  }
+}
+
+function homeDraftFromText(text, extra) {
+  const kind = isPepco(text) ? "electric" : isRentStatement(text) ? "rent" : (homeKindWanted || "rent");
+  const d = { existing: null, source: kind, month: homeMonthKey(state.homeMonth), lines: [], details: {}, notes: "", ...extra };
+  // Utility bills show the account number and address, so the bill itself isn't kept: only what it says.
+  d.riskyFile = kind === "electric" || riskyDocument(text);
+  if (kind === "electric") {
+    const p = parsePepco(text);
+    Object.assign(d, {
+      month: p.month ? toDay(p.month) : d.month, vendor: "Pepco",
+      lines: p.total != null ? p.lines : [{ key: "electric", label: "Pepco electricity", amount: 0, period: "" }],
+      usage_kwh: p.kwh, usage_last_year: p.lastYearKwh, avg_temp: p.temp ?? null, avg_temp_last_year: p.lastYearTemp ?? null,
+      service_start: p.start ? toDay(p.start) : "", service_end: p.end ? toDay(p.end) : "",
+      statement_date: p.issued ? toDay(p.issued) : "", due_date: p.due ? toDay(p.due) : "",
+      details: { supply: p.supply, delivery: p.delivery, taxes: p.taxes, days: p.days, bill_month: p.billMonth ? toDay(p.billMonth) : null, change_pct: p.changePct },
+    });
+    const missing = [p.total == null && "the amount", p.kwh == null && "the kWh used"].filter(Boolean);
+    d.note = `${extra.how} Read as a Pepco bill${missing.length ? `, but couldn't find ${missing.join(" or ")}. Please type it in.` : `: ${kwhFmt(p.kwh)}, due ${p.due ? fmtShort(p.due) : "?"}. It's filed under the month it's due.`}`;
+  } else {
+    const r = parseRentStatement(text);
+    Object.assign(d, {
+      month: r.month ? toDay(r.month) : d.month, vendor: "Apartment",
+      lines: r.lines.length ? r.lines : [{ key: "rent", label: "Apartment Rent", amount: 0, period: "" }],
+      statement_date: r.date ? toDay(r.date) : "",
+      details: { payment: r.payment ? { amount: r.payment.amount, date: toDay(r.payment.date) } : null, checks: r.checks, balance: r.balance },
+    });
+    d.note = !r.lines.length ? `${extra.how} Couldn't find the charges. Please type them in, or try clearer screenshots.`
+      : r.checks ? `${extra.how} Found ${r.lines.length} charges for ${fmtMonth(r.month)}. They add up to the ${money(r.payment.amount)} payment.`
+      : `${extra.how} Found ${r.lines.length} charges for ${fmtMonth(r.month)}. Check the amounts${r.payment ? `: they don't add up to the ${money(r.payment.amount)} payment` : ""}.`;
+  }
+  return d;
+}
+
+function newHomeDraft(kind) {
+  const base = { existing: null, source: kind, month: homeMonthKey(state.homeMonth), details: {}, notes: "", note: "" };
+  return kind === "electric"
+    ? { ...base, vendor: "Pepco", lines: [{ key: "electric", label: "Pepco electricity", amount: 0, period: "" }] }
+    : { ...base, vendor: "Apartment", lines: [
+      { key: "rent", label: "Apartment Rent", amount: 0, period: "" }, { key: "parking", label: "Parking", amount: 0, period: "" },
+      { key: "water", label: "Water", amount: 0, period: "" }, { key: "sewer", label: "Sewer", amount: 0, period: "" },
+      { key: "hvac", label: "HVAC", amount: 0, period: "" }] };
+}
+
+// ── Review and edit
+
+let homeDraft = null;
+
+function openHomeEditor(d) {
+  homeDraft = d;
+  const isElec = d.source === "electric";
+  const img = (d.previewURL ? `<img class="receipt-img" src="${d.previewURL}" alt="The bill">` : d.ext === "pdf" && !d.riskyFile ? `<div class="hint">${icon("file")} The PDF is saved with this bill.</div>` : "")
+    + (d.riskyFile && !d.existing && d.blob ? `<div class="hint privacy">${icon("shield")} For your privacy, the bill itself won't be saved (it shows your account number). The amounts and usage are saved.</div>` : "");
+  const num = (v) => (v == null || v === "" ? "" : v);
+  openSheet(`<div class="inner">
+    <div class="sheet-bar"><button class="link" data-action="close">Cancel</button><h2>${d.existing ? "Edit" : "New"} ${isElec ? "Pepco Bill" : "Rent Statement"}</h2><button class="link" data-action="home-save"><b>Save</b></button></div>
+    ${img}
+    ${d.note ? `<div class="hint">${esc(d.note)}</div>` : ""}
+    <div class="form">
+      <div class="field"><label>Type</label><select id="h-source">
+        <option value="rent" ${!isElec ? "selected" : ""}>Rent statement</option><option value="electric" ${isElec ? "selected" : ""}>Pepco electric bill</option></select></div>
+      <div class="field"><label>Month paid</label><input id="h-month" type="month" value="${esc(String(d.month).slice(0, 7))}"></div>
+    </div>
+    <div class="section-title">${isElec ? "Amount" : "Charges"}</div>
+    <div class="form" id="h-lines">${homeLinesHTML(d)}</div>
+    <div class="small muted footnote" id="h-sum"></div>
+    ${isElec ? `<div class="section-title">Usage</div><div class="form">
+      <div class="field"><label>kWh used</label><input id="h-kwh" inputmode="decimal" value="${esc(num(d.usage_kwh))}"></div>
+      <div class="field"><label>Last year</label><input id="h-kwh-last" inputmode="decimal" placeholder="kWh, same month" value="${esc(num(d.usage_last_year))}"></div>
+      <div class="field"><label>Used in</label><input id="h-bill-month" type="month" value="${esc(String(d.details?.bill_month || "").slice(0, 7))}"></div>
+      <div class="field"><label>From</label><input id="h-start" type="date" value="${esc(d.service_start || "")}"></div>
+      <div class="field"><label>To</label><input id="h-end" type="date" value="${esc(d.service_end || "")}"></div>
+      <div class="field"><label>Due date</label><input id="h-due" type="date" value="${esc(d.due_date || "")}"></div>
+      <div class="field"><label>Avg temp °F</label><input id="h-temp" inputmode="decimal" value="${esc(num(d.avg_temp))}"></div>
+      <div class="field"><label>Last year °F</label><input id="h-temp-last" inputmode="decimal" value="${esc(num(d.avg_temp_last_year))}"></div>
+      <div class="field"><label>Supply</label><span class="prefix">$</span><input id="h-supply" inputmode="decimal" value="${esc(num(d.details?.supply))}"></div>
+      <div class="field"><label>Delivery</label><span class="prefix">$</span><input id="h-delivery" inputmode="decimal" value="${esc(num(d.details?.delivery))}"></div>
+      <div class="field"><label>Taxes</label><span class="prefix">$</span><input id="h-taxes" inputmode="decimal" value="${esc(num(d.details?.taxes))}"></div>
+    </div>` : ""}
+    <div class="section-title">Notes</div>
+    <div class="form"><div class="field"><textarea id="h-notes" placeholder="Optional">${esc(d.notes || "")}</textarea></div></div>
+    <p></p><button class="btn" data-action="home-save">Save</button>
+    ${d.existing ? `<p></p><button class="btn danger" data-action="home-delete" data-id="${d.existing.id}">Delete</button>` : ""}
+  </div>`);
+  updateHomeSum();
+}
+
+function homeLinesHTML(d) {
+  const opts = (sel) => HOME_KEYS.map((k) => `<option value="${k}" ${k === sel ? "selected" : ""}>${HOME_KINDS[k].title}</option>`).join("");
+  return d.lines.map((l, i) => `<div class="field home-line">
+      <div class="home-line-main"><input data-hl="label" data-i="${i}" value="${esc(l.label)}" placeholder="Charge">
+        <select data-hl="key" data-i="${i}">${opts(l.key)}</select>${l.period ? `<span class="small muted">${esc(l.period)}</span>` : ""}</div>
+      <span class="prefix">$</span><input class="home-amt" data-hl="amount" data-i="${i}" inputmode="decimal" value="${Number(l.amount || 0).toFixed(2)}">
+      <button class="icon-btn" data-action="home-remove-line" data-i="${i}" aria-label="Remove">${icon("x")}</button></div>`).join("")
+    + `<button class="field link" data-action="home-add-line" style="width:100%">${icon("plus")} Add a charge</button>`;
+}
+
+function readHomeLines() {
+  if (!homeDraft) return;
+  sheet.querySelectorAll("[data-hl]").forEach((el) => {
+    const l = homeDraft.lines[Number(el.dataset.i)];
+    if (!l) return;
+    if (el.dataset.hl === "amount") l.amount = parseAmount(el.value) ?? 0;
+    else l[el.dataset.hl] = el.value;
+  });
+}
+
+function updateHomeSum() {
+  readHomeLines();
+  const el = $("#h-sum");
+  if (!el || !homeDraft) return;
+  const sum = homeDraft.lines.reduce((s, l) => s + Number(l.amount || 0), 0);
+  const pay = homeDraft.details?.payment;
+  el.textContent = `Total ${money(sum)}${pay ? ` · payment ${money(pay.amount)}${Math.abs(pay.amount - sum) < 0.015 ? " ✓" : ""}` : ""}. A minus sign is a credit (like the parking discount).`;
+}
+
+function homeField(id) { const v = $(`#${id}`)?.value; return v == null || v === "" ? null : v; }
+
+async function saveHomeDraft() {
+  const d = homeDraft;
+  if (!d) return;
+  readHomeLines();
+  const month = homeField("h-month");
+  if (!month) { toast("Pick the month."); return; }
+  const source = $("#h-source")?.value || d.source;
+  const lines = d.lines.filter((l) => l.label.trim() || Number(l.amount)).map((l) => ({ key: l.key, label: l.label.trim() || HOME_KINDS[l.key].title, amount: Number(l.amount) || 0, period: l.period || "" }));
+  const total = Math.round(lines.reduce((s, l) => s + l.amount, 0) * 100) / 100;
+  const monthDay = `${month}-01`;
+  const clash = state.homeBills.find((b) => b.month === monthDay && b.source === source && b.id !== d.existing?.id);
+  if (clash && !confirm(`There's already a ${HOME_SOURCES[source].toLowerCase()} for ${fmtMonth(fromDay(monthDay))}. Replace it?`)) return;
+  const id = d.existing?.id || clash?.id || crypto.randomUUID();
+  const n = (v) => (v == null ? null : parseAmount(v));
+  const details = { ...(d.details || {}) };
+  const row = { id, month: monthDay, source, vendor: source === "electric" ? "Pepco" : (d.vendor || "Apartment"), total, lines, notes: clean(homeField("h-notes") || ""),
+    statement_date: d.statement_date || null, added_by: d.existing?.added_by || whoAmI() || null };
+  if (source === "electric") {
+    Object.assign(row, {
+      usage_kwh: n(homeField("h-kwh")), usage_last_year: n(homeField("h-kwh-last")), avg_temp: n(homeField("h-temp")), avg_temp_last_year: n(homeField("h-temp-last")),
+      service_start: homeField("h-start"), service_end: homeField("h-end"), due_date: homeField("h-due"),
+    });
+    const bm = homeField("h-bill-month");
+    Object.assign(details, { supply: n(homeField("h-supply")), delivery: n(homeField("h-delivery")), taxes: n(homeField("h-taxes")), bill_month: bm ? `${bm}-01` : null });
+    if (row.service_start && row.service_end) details.days = Math.round((fromDay(row.service_end) - fromDay(row.service_start)) / 86400000) + 1;
+    if (row.usage_kwh !== d.usage_kwh || row.usage_last_year !== d.usage_last_year) details.change_pct = null;
+  }
+  row.details = details;
+  showBusy("Saving…");
+  try {
+    if (d.blob && !d.riskyFile) {
+      const path = `home/${id}/${source === "electric" ? "Pepco" : "Rent"}_${month}.${d.ext || "jpg"}`;
+      const up = await sb.storage.from(CONFIG.imageBucket).upload(path, d.blob, { contentType: d.ext === "pdf" ? "application/pdf" : "image/jpeg", upsert: true });
+      if (up.error) throw up.error;
+      row.file_path = path;
+    }
+    if (clash && clash.id !== id) {
+      await sb.from("home_bills").delete().eq("id", clash.id);
+      state.homeBills = state.homeBills.filter((x) => x.id !== clash.id);
+    }
+    const { data, error } = await sb.from("home_bills").upsert(row, { onConflict: "id" }).select(HOME_COLUMNS).single();
+    if (error) throw error;
+    upsertHomeLocal(data);
+    hideBusy();
+    closeSheet();
+    homeDraft = null;
+    state.homeMonth = startOfMonth(fromDay(monthDay));
+    render();
+    toast(`Saved the ${HOME_SAVED[source]} · ${money(total)}`);
+  } catch (error) {
+    hideBusy();
+    toast(/home_bills/.test(error.message || "") ? "Run home_bills.sql in Supabase first (see the Rent tab)." : `Couldn't save: ${error.message}`);
+  }
+}
+
+async function deleteHomeBill(id) {
+  const b = state.homeBills.find((x) => x.id === id);
+  if (!b || !confirm(`Delete this ${HOME_SOURCES[b.source]?.toLowerCase() || "bill"} for ${fmtMonth(fromDay(b.month))}?`)) return;
+  const { error } = await sb.from("home_bills").delete().eq("id", id);
+  if (error) { toast(`Couldn't delete: ${error.message}`); return; }
+  if (b.file_path) sb.storage.from(CONFIG.imageBucket).remove([b.file_path]);
+  state.homeBills = state.homeBills.filter((x) => x.id !== id);
+  saveCache();
+  closeSheet();
+  render();
+  toast("Deleted");
+}
+
+function editHomeBill(id) {
+  const b = state.homeBills.find((x) => x.id === id);
+  if (!b) return;
+  openHomeEditor({ ...b, existing: b, lines: billLines(b).map((l) => ({ ...l })), details: { ...(b.details || {}) }, note: "" });
+}
+
+function openHomeBill(id) {
+  const b = state.homeBills.find((x) => x.id === id);
+  if (!b) return;
+  const isElec = b.source === "electric";
+  openSheet(`<div class="inner">
+    <div class="sheet-bar"><button class="link" data-action="close">Close</button><h2>${isElec ? "Pepco Bill" : "Rent Statement"}</h2><button class="link" data-action="home-edit" data-id="${b.id}">Edit</button></div>
+    <div class="card"><div class="muted small">${fmtMonth(fromDay(b.month))}${b.added_by ? ` · added by ${esc(b.added_by)}` : ""}</div><div class="big">${money(b.total)}</div>
+      ${isElec && b.usage_kwh ? `<div class="small muted">${kwhFmt(b.usage_kwh)}${b.due_date ? ` · due ${shortDay(b.due_date)}` : ""}</div>` : ""}</div>
+    <div class="form">${billLines(b).map((l) => `<div class="field"><label style="flex:1">${esc(l.label)}${l.period ? `<br><span class="small muted">${esc(l.period)}</span>` : ""}</label><span class="num">${money(l.amount)}</span></div>`).join("")}</div>
+    ${b.notes ? `<p class="footnote">${esc(b.notes)}</p>` : ""}
+    ${b.file_path ? `<div class="section-title">The ${/\.pdf$/i.test(b.file_path) ? "PDF" : "screenshot"}</div><div id="home-file" class="receipt-view"><div class="spinner"></div></div>` : ""}
+  </div>`);
+  if (b.file_path) loadHomeFile(b.file_path);
+}
+
+async function loadHomeFile(path) {
+  const box = $("#home-file");
+  const url = await imageURL(path);
+  if (!box?.isConnected) return;
+  if (!url) { box.innerHTML = `<p class="muted">Couldn't load the file. Check your connection.</p>`; return; }
+  box.innerHTML = /\.pdf$/i.test(path)
+    ? `<div class="pdf-open"><iframe class="doc-frame" title="The bill" src="${url}"></iframe><a class="btn secondary" href="${url}" target="_blank" rel="noopener">Open PDF</a></div>`
+    : `<img src="${url}" alt="The statement" data-action="zoom">`;
+}
+
+function homeAction(action, el) {
+  switch (action) {
+    case "home-add": openHomeAddMenu(el.dataset.kind); return true;
+    case "home-pick": pickHome(el.dataset.accept); return true;
+    case "home-manual": closeSheet(); openHomeEditor(newHomeDraft(homeKindWanted || "rent")); return true;
+    case "home-month": state.homeMonth = addMonths(state.homeMonth, Number(el.dataset.step)); render(); return true;
+    case "home-open": openHomeBill(el.dataset.id); return true;
+    case "home-edit": editHomeBill(el.dataset.id); return true;
+    case "home-save": saveHomeDraft(); return true;
+    case "home-delete": deleteHomeBill(el.dataset.id); return true;
+    case "go-home": state.tab = "home"; state.homeMonth = startOfMonth(state.month); window.scrollTo(0, 0); render(); return true;
+    case "home-remove-line":
+      readHomeLines();
+      homeDraft?.lines.splice(Number(el.dataset.i), 1);
+      $("#h-lines").innerHTML = homeLinesHTML(homeDraft); updateHomeSum(); return true;
+    case "home-add-line":
+      readHomeLines();
+      homeDraft?.lines.push({ key: homeDraft.source === "electric" ? "electric" : "other", label: "", amount: 0, period: "" });
+      $("#h-lines").innerHTML = homeLinesHTML(homeDraft); updateHomeSum();
+      sheet.querySelector(`[data-hl="label"][data-i="${homeDraft.lines.length - 1}"]`)?.focus(); return true;
+  }
+  return false;
+}
+
+sheet.addEventListener("input", (event) => { if (event.target.dataset?.hl === "amount") updateHomeSum(); });
+sheet.addEventListener("change", (event) => {
+  const t = event.target;
+  if (t.dataset?.hl) updateHomeSum();
+  if (t.id === "h-source" && homeDraft) {
+    readHomeLines();
+    homeDraft.source = t.value;
+    homeDraft.month = `${homeField("h-month") || String(homeDraft.month).slice(0, 7)}-01`;
+    if (t.value === "electric" && !homeDraft.lines.some((l) => l.key === "electric")) homeDraft.lines = newHomeDraft("electric").lines;
+    openHomeEditor(homeDraft);
+  }
+});
+$("#pick-home").addEventListener("change", (e) => handleHomeFiles(e.target.files));
 
 // ─────────────────────────────────────────────────────────────
 // Start

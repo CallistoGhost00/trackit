@@ -128,9 +128,63 @@ const KNOWN = [
   ["ikea", "IKEA", "houseware"], ["wayfair", "Wayfair", "houseware"], ["bed bath", "Bed Bath & Beyond", "houseware"],
   ["crate & barrel", "Crate & Barrel", "houseware"], ["pottery barn", "Pottery Barn", "houseware"], ["williams sonoma", "Williams Sonoma", "houseware"],
   ["at home", "At Home", "houseware"], ["ace hardware", "Ace Hardware", "houseware"], ["menards", "Menards", "houseware"],
-  ["tj maxx", "TJ Maxx", "houseware"], ["marshalls", "Marshalls", "houseware"], ["kirkland's", "Kirkland's", "houseware"],
+  ["kirkland's", "Kirkland's", "houseware"],
   ["the container store", "The Container Store", "houseware"], ["dollar tree", "Dollar Tree", "houseware"],
+  ["old navy", "Old Navy", "shopping"], ["banana republic", "Banana Republic", "shopping"], ["gap factory", "Gap Factory", "shopping"],
+  ["gap", "Gap", "shopping"], ["h&m", "H&M", "shopping"], ["zara", "Zara", "shopping"], ["uniqlo", "Uniqlo", "shopping"],
+  ["nike", "Nike", "shopping"], ["adidas", "Adidas", "shopping"], ["under armour", "Under Armour", "shopping"],
+  ["lululemon", "Lululemon", "shopping"], ["athleta", "Athleta", "shopping"], ["j.crew", "J.Crew", "shopping"], ["j crew", "J.Crew", "shopping"],
+  ["madewell", "Madewell", "shopping"], ["nordstrom rack", "Nordstrom Rack", "shopping"], ["nordstrom", "Nordstrom", "shopping"],
+  ["macy's", "Macy's", "shopping"], ["macys", "Macy's", "shopping"], ["kohl's", "Kohl's", "shopping"], ["kohls", "Kohl's", "shopping"],
+  ["jcpenney", "JCPenney", "shopping"], ["ross dress", "Ross", "shopping"], ["ross stores", "Ross", "shopping"],
+  ["burlington", "Burlington", "shopping"], ["tj maxx", "TJ Maxx", "shopping"], ["t.j.maxx", "TJ Maxx", "shopping"], ["tjmaxx", "TJ Maxx", "shopping"],
+  ["marshalls", "Marshalls", "shopping"], ["foot locker", "Foot Locker", "shopping"], ["dsw", "DSW", "shopping"],
+  ["famous footwear", "Famous Footwear", "shopping"], ["skechers", "Skechers", "shopping"], ["new balance", "New Balance", "shopping"],
+  ["american eagle", "American Eagle", "shopping"], ["aerie", "Aerie", "shopping"], ["abercrombie", "Abercrombie & Fitch", "shopping"],
+  ["hollister", "Hollister", "shopping"], ["levi's", "Levi's", "shopping"], ["victoria's secret", "Victoria's Secret", "shopping"],
+  ["hanes", "Hanes", "shopping"], ["bombas", "Bombas", "shopping"], ["carter's", "Carter's", "shopping"], ["children's place", "The Children's Place", "shopping"],
+  ["primark", "Primark", "shopping"], ["forever 21", "Forever 21", "shopping"], ["men's wearhouse", "Men's Wearhouse", "shopping"],
+  ["lands' end", "Lands' End", "shopping"], ["l.l.bean", "L.L.Bean", "shopping"], ["llbean", "L.L.Bean", "shopping"],
+  ["columbia sportswear", "Columbia", "shopping"], ["the north face", "The North Face", "shopping"], ["patagonia", "Patagonia", "shopping"],
+  ["ann taylor", "Ann Taylor", "shopping"], ["loft", "LOFT", "shopping"], ["talbots", "Talbots", "shopping"], ["chico's", "Chico's", "shopping"],
+  ["express factory", "Express", "shopping"], ["vineyard vines", "Vineyard Vines", "shopping"], ["ralph lauren", "Ralph Lauren", "shopping"],
+  ["tommy hilfiger", "Tommy Hilfiger", "shopping"], ["calvin klein", "Calvin Klein", "shopping"], ["converse", "Converse", "shopping"],
+  ["vans", "Vans", "shopping"], ["crocs", "Crocs", "shopping"], ["clarks", "Clarks", "shopping"], ["allbirds", "Allbirds", "shopping"],
+  ["shein", "SHEIN", "shopping"], ["saks", "Saks", "shopping"], ["bloomingdale", "Bloomingdale's", "shopping"], ["dillard", "Dillard's", "shopping"],
+  ["going going gone", "Going, Going, Gone!", "shopping"], ["going, going, gone", "Going, Going, Gone!", "shopping"], ["dick's sporting", "Dick's Sporting Goods", "shopping"],
+  ["chubbies", "Chubbies", "shopping"], ["birkenstock", "Birkenstock", "shopping"],
+  // Makeup, skin and hair care
+  ["aveda", "Aveda", "shopping"], ["sephora", "Sephora", "shopping"], ["ulta", "Ulta Beauty", "shopping"], ["mac cosmetics", "MAC Cosmetics", "shopping"],
+  ["bath & body works", "Bath & Body Works", "shopping"], ["bath and body works", "Bath & Body Works", "shopping"], ["lush", "Lush", "shopping"],
+  ["kiehl's", "Kiehl's", "shopping"], ["clinique", "Clinique", "shopping"], ["estee lauder", "Estée Lauder", "shopping"], ["origins", "Origins", "shopping"],
+  ["glossier", "Glossier", "shopping"], ["fenty", "Fenty Beauty", "shopping"], ["benefit cosmetics", "Benefit", "shopping"], ["sally beauty", "Sally Beauty", "shopping"],
+  ["the body shop", "The Body Shop", "shopping"], ["l'occitane", "L'Occitane", "shopping"], ["lancome", "Lancôme", "shopping"], ["bluemercury", "Bluemercury", "shopping"],
+  // Pharmacy, doctors and treatment
+  ["cvs", "CVS Pharmacy", "pharmacy"], ["walgreens", "Walgreens", "pharmacy"], ["rite aid", "Rite Aid", "pharmacy"], ["duane reade", "Duane Reade", "pharmacy"],
+  ["minuteclinic", "MinuteClinic", "pharmacy"], ["urgent care", "Urgent Care", "pharmacy"], ["patient first", "Patient First", "pharmacy"],
+  ["quest diagnostics", "Quest Diagnostics", "pharmacy"], ["labcorp", "Labcorp", "pharmacy"], ["kaiser permanente", "Kaiser Permanente", "pharmacy"],
+  ["medstar", "MedStar Health", "pharmacy"], ["pharmacy", "Pharmacy", "pharmacy"], ["lenscrafters", "LensCrafters", "pharmacy"], ["warby parker", "Warby Parker", "pharmacy"],
+  ["dental", "Dentist", "pharmacy"], ["orthodont", "Orthodontist", "pharmacy"], ["dermatology", "Dermatology", "pharmacy"], ["physical therapy", "Physical Therapy", "pharmacy"],
+  ["goodrx", "GoodRx", "pharmacy"], ["capsule pharmacy", "Capsule", "pharmacy"],
+  // Travel: flights, hotels, cars and trains
+  ["american airlines", "American Airlines", "travel"], ["delta air", "Delta Air Lines", "travel"], ["delta.com", "Delta Air Lines", "travel"],
+  ["united airlines", "United Airlines", "travel"], ["united.com", "United Airlines", "travel"], ["southwest airlines", "Southwest Airlines", "travel"],
+  ["southwest.com", "Southwest Airlines", "travel"], ["jetblue", "JetBlue", "travel"], ["alaska airlines", "Alaska Airlines", "travel"],
+  ["spirit airlines", "Spirit Airlines", "travel"], ["frontier airlines", "Frontier Airlines", "travel"], ["air canada", "Air Canada", "travel"],
+  ["british airways", "British Airways", "travel"], ["lufthansa", "Lufthansa", "travel"], ["emirates", "Emirates", "travel"], ["qatar airways", "Qatar Airways", "travel"],
+  ["air india", "Air India", "travel"], ["air france", "Air France", "travel"], ["virgin atlantic", "Virgin Atlantic", "travel"], ["etihad", "Etihad", "travel"],
+  ["marriott", "Marriott", "travel"], ["hilton", "Hilton", "travel"], ["hyatt", "Hyatt", "travel"], ["westin", "Westin", "travel"], ["sheraton", "Sheraton", "travel"],
+  ["ritz-carlton", "Ritz-Carlton", "travel"], ["four seasons", "Four Seasons", "travel"], ["holiday inn", "Holiday Inn", "travel"], ["hampton inn", "Hampton Inn", "travel"],
+  ["embassy suites", "Embassy Suites", "travel"], ["doubletree", "DoubleTree", "travel"], ["courtyard", "Courtyard", "travel"], ["fairfield inn", "Fairfield Inn", "travel"],
+  ["residence inn", "Residence Inn", "travel"], ["intercontinental", "InterContinental", "travel"], ["kimpton", "Kimpton", "travel"], ["wyndham", "Wyndham", "travel"],
+  ["best western", "Best Western", "travel"], ["airbnb", "Airbnb", "travel"], ["vrbo", "Vrbo", "travel"], ["booking.com", "Booking.com", "travel"],
+  ["expedia", "Expedia", "travel"], ["hotels.com", "Hotels.com", "travel"], ["priceline", "Priceline", "travel"],
+  ["hertz", "Hertz", "travel"], ["avis", "Avis", "travel"], ["enterprise rent", "Enterprise", "travel"], ["national car", "National", "travel"],
+  ["alamo", "Alamo", "travel"], ["sixt", "Sixt", "travel"], ["turo", "Turo", "travel"], ["amtrak", "Amtrak", "travel"], ["lyft", "Lyft", "travel"], ["uber", "Uber", "travel"],
 ];
+
+/** Liquor stores: their own line in a trip's cost. */
+export const LIQUOR_STORE = /liquor|wine (&|and) spirits|spirits|total wine|bevmo|abc store|alcohol beverage services|\babs\b.*(montgomery|county)|beer (&|and) wine|bottle shop|package store/i;
 
 const RESTAURANT = ["server", "table", "guest", "guests", "gratuity", "tip", "dine in", "dine-in", "take out", "takeout",
   "to go", "carryout", "entree", "appetizer", "beer", "wine", "cocktail", "restaurant", "grill", "cafe", "pizza",
@@ -140,6 +194,15 @@ const GROCERY = ["produce", "grocery", "groceries", "dairy", "deli", "bakery", "
   "market", "foods"];
 
 const GAS = ["gallons", "gal", "unleaded", "fuel", "diesel", "pump", "premium", "regular", "price/gal", "ppg"];
+const PHARMACY = ["rx", "prescription", "pharmacy", "pharmacist", "copay", "co-pay", "patient", "clinic", "medical", "physician",
+  "urgent care", "diagnosis", "dds", "ibuprofen", "acetaminophen", "tylenol", "advil"];
+const TRAVEL = ["flight", "airline", "airlines", "boarding", "itinerary", "e-ticket", "eticket", "hotel", "resort", "check-in", "check-out",
+  "nights", "room rate", "folio", "car rental", "rental car", "pnr", "confirmation code", "baggage", "seat"];
+const BEAUTY = ["makeup", "mascara", "lipstick", "foundation", "concealer", "moisturizer", "serum", "cleanser", "shampoo", "conditioner",
+  "fragrance", "perfume", "cologne", "skincare", "skin care", "cosmetics", "beauty"];
+const CLOTHING = ["shirt", "tee", "t-shirt", "jeans", "pants", "dress", "skirt", "sweater", "hoodie", "jacket", "coat", "socks",
+  "sock", "underwear", "boxer", "brief", "bra", "leggings", "shoes", "sneaker", "sneakers", "boots", "sandals", "apparel",
+  "clothing", "size", "sz", "fitting room", "mens", "womens", "kids", "pajama", "shorts", "blouse"];
 const HOUSEWARE = ["hardware", "lumber", "furniture", "bedding", "cookware", "kitchenware", "decor", "towels", "lamp",
   "curtain", "storage", "garden", "paint", "tools", "appliance", "rug", "pillow"];
 
@@ -152,8 +215,9 @@ function hasWord(word, text) {
 }
 
 export function knownMerchant(text) {
+  const flat = String(text || "").replace(/\s+/g, " ");   // names printed over two lines ("NORDSTROM / RACK")
   for (const [key, name, category] of KNOWN) {
-    if (hasWord(key, text)) return { name, category };
+    if (hasWord(key, flat)) return { name, category };
   }
   return null;
 }
@@ -161,11 +225,15 @@ export function knownMerchant(text) {
 export function guessCategory(text) {
   const known = knownMerchant(text);
   if (known) return known.category;
+  if (LIQUOR_STORE.test(String(text || "").split("\n").slice(0, 6).join(" "))) return "other";
   const scores = [
     ["gas", GAS.filter((w) => hasWord(w, text)).length * 2],
     ["restaurant", RESTAURANT.filter((w) => hasWord(w, text)).length],
     ["grocery", GROCERY.filter((w) => hasWord(w, text)).length],
     ["houseware", HOUSEWARE.filter((w) => hasWord(w, text)).length],
+    ["shopping", CLOTHING.filter((w) => hasWord(w, text)).length + BEAUTY.filter((w) => hasWord(w, text)).length],
+    ["pharmacy", PHARMACY.filter((w) => hasWord(w, text)).length * 1.5],
+    ["travel", TRAVEL.filter((w) => hasWord(w, text)).length * 1.5],
   ].sort((a, b) => b[1] - a[1]);
   return scores[0][1] > 0 ? scores[0][0] : "other";
 }
@@ -285,17 +353,173 @@ export function classifyHouseware(description) {
   return classifyWith(HOUSE_WORDS, description);
 }
 
+// ── Clothing items and types
+
+export const CLOTHING_TYPES = {
+  tops: { title: "Tops & Shirts", color: "#c4728a" },
+  bottoms: { title: "Pants, Jeans & Shorts", color: "#6b8fb0" },
+  dresses: { title: "Dresses & Skirts", color: "#b8544a" },
+  outerwear: { title: "Jackets & Coats", color: "#8d6e5a" },
+  sweaters: { title: "Sweaters & Hoodies", color: "#cf7d45" },
+  shoes: { title: "Shoes", color: "#5f9479" },
+  underwear: { title: "Underwear & Bras", color: "#8c6f9c" },
+  socks: { title: "Socks & Tights", color: "#5a9fa6" },
+  sleep: { title: "Sleep & Lounge", color: "#7d86b0" },
+  active: { title: "Activewear & Swim", color: "#6f9a55" },
+  accessories: { title: "Accessories & Ties", color: "#b8863b" },
+  clothes: { title: "Other Clothes", color: "#a48a6c" },
+  makeup: { title: "Makeup", color: "#d0607e" },
+  skincare: { title: "Skin Care", color: "#e09a7a" },
+  haircare: { title: "Hair Care & Grooming", color: "#7a9e9a" },
+  fragrance: { title: "Fragrance", color: "#a57fc0" },
+  other: { title: "Other Shopping", color: "#9b9085" },
+};
+export const SHOPPING_TYPES = CLOTHING_TYPES;
+
+const CLOTHING_WORDS = {
+  tops: ["shirt", "t-shirt", "tshirt", "tee", "tees", "polo", "blouse", "tank", "cami", "henley", "button down", "button-down",
+    "oxford", "tunic", "bodysuit", "crew neck", "crewneck", "v-neck", "turtleneck", "ss tee", "ls tee", "jersey"],
+  bottoms: ["pant", "pants", "jean", "jeans", "denim", "chino", "chinos", "khaki", "trouser", "trousers", "shorts", "chubbies", "lined short",
+    "jogger", "joggers", "cargo", "slacks", "corduroy", "capri", "overalls"],
+  dresses: ["dress", "dresses", "skirt", "skort", "romper", "jumpsuit", "gown", "maxi", "midi"],
+  outerwear: ["jacket", "coat", "parka", "puffer", "vest", "blazer", "windbreaker", "raincoat", "anorak", "fleece jacket", "peacoat", "trench"],
+  sweaters: ["sweater", "cardigan", "hoodie", "hoody", "sweatshirt", "pullover", "quarter zip", "1/4 zip", "fleece", "crew sweat"],
+  shoes: ["shoe", "shoes", "sneaker", "sneakers", "boot", "boots", "sandal", "sandals", "loafer", "loafers", "heel", "heels",
+    "flats", "slipper", "slippers", "clog", "clogs", "trainer", "trainers", "slides", "flip flop", "running shoe",
+    "oxfords", "mule", "mules", "cleats", "air max", "air force", "ultraboost", "birkenstock", "arizona", "flip flop", "flip-flop", "reef"],
+  underwear: ["underwear", "boxer", "boxers", "brief", "briefs", "trunk", "trunks", "panty", "panties", "bikini brief", "thong",
+    "bra", "bralette", "undershirt", "boxer brief", "hipster", "shapewear", "undies", "bxr", "brf"],
+  socks: ["sock", "socks", "sck", "no show", "no-show", "crew sock", "ankle sock", "tights", "hosiery", "stockings", "leg warmer"],
+  sleep: ["pajama", "pajamas", "pj", "pjs", "sleep", "sleepwear", "robe", "nightgown", "lounge", "loungewear", "sleep shirt"],
+  active: ["legging", "leggings", "yoga", "athletic", "sports bra", "gym", "workout", "track pant", "swim", "swimsuit",
+    "bikini", "trunks swim", "rash guard", "compression", "dri-fit", "dri fit"],
+  accessories: ["beanie", "scarf", "glove", "gloves", "mittens", "belt", "purse", "wallet", "sunglasses",
+    "jewelry", "earring", "necklace", "bracelet", "headband", "umbrella", "backpack", "tote bag", "tie", "ties", "neckwear", "nckwr",
+    "bow tie", "pocket square", "cufflink", "suspenders"],
+  clothes: ["garment", "apparel", "clothing", "outfit", "uniform", "suit", "suits", "onesie", "kids clothes", "baby clothes"],
+  makeup: ["makeup", "make-up", "mascara", "lipstick", "lip gloss", "lip liner", "lip stain", "foundation", "concealer", "eyeliner", "eye liner",
+    "eyeshadow", "eye shadow", "blush", "bronzer", "primer", "setting spray", "setting powder", "highlighter", "brow", "cosmetic",
+    "nail polish", "palette", "contour", "tinted", "bb cream", "cc cream"],
+  skincare: ["skin care", "skincare", "moisturizer", "moisturiser", "cleanser", "face wash", "serum", "toner", "sunscreen", "spf",
+    "retinol", "eye cream", "face cream", "night cream", "face mask", "sheet mask", "exfoliat", "peel", "lip balm", "body lotion",
+    "body wash", "hand cream", "hyaluronic", "vitamin c serum", "micellar", "facial", "lotion"],
+  haircare: ["shampoo", "conditioner", "hair", "styling", "pomade", "grooming", "clay", "paste", "gel", "mousse", "hairspray", "hair spray",
+    "tonic", "thickening", "volumizing", "invati", "detangl", "dry shampoo", "beard", "shave", "shaving", "aftershave", "razor", "wax"],
+  fragrance: ["perfume", "cologne", "fragrance", "eau de", "parfum", "body mist", "edt", "edp"],
+};
+
+export function classifyClothing(description) {
+  return classifyWith(CLOTHING_WORDS, description);
+}
+
+/** How sure we are that an item is clothing (length of the matching word; 0 = no match). */
+export function clothingScore(description) {
+  return matchLength(CLOTHING_WORDS, description);
+}
+
+/**
+ * True when most of a receipt's items are clothing. Lets a Target, Costco or Amazon receipt that is all
+ * socks and shirts land in Clothing even though the store usually sells groceries.
+ */
+export function mostlyShopping(items) {
+  const list = (items || []).filter((i) => i.description);
+  if (!list.length) return false;
+  let clothes = 0, all = 0;
+  for (const i of list) {
+    const amt = Math.abs(Number(i.total_price) || 0) || 1;
+    all += amt;
+    const c = matchLength(CLOTHING_WORDS, i.description), f = matchLength(FOOD_WORDS, i.description), h = matchLength(HOUSE_WORDS, i.description);
+    if (c > 0 && c > f && c >= h) clothes += amt;
+  }
+  return clothes / all >= 0.6;
+}
+
+// ── Pharmacy: medicine, doctors and treatment
+
+export const PHARMACY_TYPES = {
+  prescriptions: { title: "Prescriptions", color: "#b8544a" },
+  medicine: { title: "Medicine (over the counter)", color: "#6b8fb0" },
+  vitamins: { title: "Vitamins & Supplements", color: "#6f9a55" },
+  firstaid: { title: "First Aid & Tests", color: "#cf7d45" },
+  treatment: { title: "Doctors & Treatments", color: "#8c6f9c" },
+  dentalvision: { title: "Dental & Vision", color: "#5a9fa6" },
+  personal: { title: "Personal Care", color: "#c4728a" },
+  other: { title: "Other Health", color: "#9b9085" },
+};
+
+const PHARMACY_WORDS = {
+  prescriptions: ["rx", "rx#", "prescription", "refill", "pharmacy", "dispensed", "generic", "brand name", "insurance paid", "your copay"],
+  medicine: ["tylenol", "advil", "ibuprofen", "acetaminophen", "aspirin", "aleve", "naproxen", "motrin", "excedrin", "claritin", "zyrtec",
+    "allegra", "benadryl", "mucinex", "dayquil", "nyquil", "sudafed", "robitussin", "cough", "cold & flu", "cold and flu", "flu", "allergy",
+    "antacid", "tums", "pepto", "imodium", "laxative", "pain relief", "medicine", "tablets", "caplets", "capsules", "liquid gels",
+    "eye drops", "nasal spray", "flonase", "hydrocortisone", "antihistamine", "decongestant", "sleep aid", "zzzquil", "midol", "lozenge"],
+  vitamins: ["vitamin", "multivitamin", "supplement", "fish oil", "omega", "probiotic", "melatonin", "zinc", "magnesium", "calcium",
+    "protein powder", "collagen", "elderberry", "biotin", "iron", "gummies", "electrolyte"],
+  firstaid: ["bandage", "band-aid", "band aid", "gauze", "thermometer", "first aid", "ointment", "neosporin", "peroxide", "alcohol wipes",
+    "heating pad", "ice pack", "brace", "test kit", "covid", "rapid test", "pregnancy test", "hand sanitizer", "blood pressure", "compression sock"],
+  treatment: ["office visit", "copay", "co-pay", "consultation", "exam", "urgent care", "lab", "labs", "x-ray", "xray", "mri", "ct scan",
+    "physical therapy", "therapy", "vaccine", "vaccination", "flu shot", "immunization", "procedure", "specialist", "telehealth",
+    "doctor", "clinic", "patient responsibility", "visit", "treatment", "injection", "infusion", "blood work", "screening", "dermatology"],
+  dentalvision: ["dental", "dentist", "teeth cleaning", "orthodont", "invisalign", "glasses", "eyeglasses", "contacts", "contact lens",
+    "eye exam", "frames", "lenses", "optometr", "retainer"],
+  personal: ["toothpaste", "toothbrush", "floss", "mouthwash", "deodorant", "razor", "shampoo", "soap", "lotion", "sunscreen", "tampons", "pads",
+    "diapers", "wipes", "makeup", "cosmetic", "nail"],
+};
+
+export function classifyPharmacy(description) { return classifyWith(PHARMACY_WORDS, description); }
+
+// ── Travel: flights, hotels, cars and trains
+
+export const TRAVEL_TYPES = {
+  flights: { title: "Flights", color: "#4f6f8f" },
+  hotels: { title: "Hotels & Stays", color: "#8c6f9c" },
+  transport: { title: "Car Rental, Rides & Trains", color: "#cf7d45" },
+  fees: { title: "Bags, Seats & Fees", color: "#b8863b" },
+  activities: { title: "Tours & Activities", color: "#6f9a55" },
+  other: { title: "Other Travel", color: "#9b9085" },
+};
+
+const TRAVEL_WORDS = {
+  flights: ["flight", "airfare", "air fare", "airline", "airlines", "air lines", "e-ticket", "eticket", "ticket", "boarding", "fare",
+    "economy", "business class", "first class", "basic economy", "main cabin", "round trip", "one way", "nonstop", "jetblue", "delta", "united",
+    "southwest", "american airlines", "alaska", "spirit", "frontier", "air canada", "british airways", "lufthansa", "emirates", "qatar", "air india"],
+  hotels: ["hotel", "room", "nights", "night stay", "room rate", "resort", "suite", "lodging", "accommodation", "inn", "stay", "folio",
+    "occupancy tax", "resort fee", "airbnb", "vrbo", "marriott", "hilton", "hyatt", "westin", "sheraton", "booking.com", "hotels.com"],
+  transport: ["car rental", "rental car", "rental", "hertz", "avis", "enterprise", "national", "alamo", "sixt", "turo", "uber", "lyft",
+    "taxi", "cab", "ride", "train", "amtrak", "rail", "metro", "subway", "bus", "shuttle", "ferry", "toll", "parking", "fuel service"],
+  fees: ["baggage", "bag fee", "checked bag", "seat selection", "seat upgrade", "upgrade", "change fee", "wifi", "wi-fi", "travel insurance", "trip protection"],
+  activities: ["tour", "tours", "excursion", "museum", "tickets", "admission", "park pass", "attraction", "show", "concert", "ski", "lift ticket", "spa"],
+};
+
+export function classifyTravel(description) { return classifyWith(TRAVEL_WORDS, description); }
+
+/** Flight, hotel or car from a whole travel receipt (store name and text). */
+export function travelKind(text) {
+  const t = String(text || "").toLowerCase();
+  if (/airline|air lines|airways|flight|boarding|e-?ticket|airfare|jetblue|\bdelta\b|united airlines|southwest|\bfare\b/.test(t)) return "flights";
+  if (/hotel|resort|\binn\b|suites?\b|airbnb|vrbo|marriott|hilton|hyatt|westin|sheraton|lodging|room rate|nights?\b|folio|booking\.com|hotels\.com/.test(t)) return "hotels";
+  if (/rental|hertz|avis|enterprise|alamo|sixt|turo|\buber\b|\blyft\b|taxi|amtrak|rail|train|shuttle|ferry/.test(t)) return "transport";
+  if (/tour|museum|admission|excursion|tickets?/.test(t)) return "activities";
+  return "other";
+}
+
 /** The item types used for a receipt category, or null if that category isn't itemized. */
 export function typesFor(category) {
   if (category === "grocery") return FOOD_GROUPS;
   if (category === "houseware") return HOUSE_TYPES;
+  if (category === "shopping" || category === "clothing") return SHOPPING_TYPES;
+  if (category === "pharmacy") return PHARMACY_TYPES;
+  if (category === "travel") return TRAVEL_TYPES;
   return null;
 }
 
-/** Sorts one line item: food type for groceries, houseware type for houseware. */
+/** Sorts one line item into the types for its category. */
 export function classifyItem(description, category) {
   if (category === "grocery") return classifyFood(description);
   if (category === "houseware") return classifyHouseware(description);
+  if (category === "shopping" || category === "clothing") return classifyClothing(description);
+  if (category === "pharmacy") return classifyPharmacy(description);
+  if (category === "travel") return classifyTravel(description);
   return "other";
 }
 
@@ -307,7 +531,7 @@ export function parseItems(rawLines) {
   for (const raw of rawLines) {
     const line = raw.trim();
     if (!line || NOT_ITEMS.test(line)) continue;
-    const m = line.match(/^(.*?[A-Za-z].*?)\s+\$?(\d{1,4}\.\d{2})\s*[A-Z]{0,2}$/);
+    const m = line.match(/^(.*?[A-Za-z].*?)\s+\$?(\d{1,4}\.\d{2})\s*-?\s*[A-Z]{0,2}$/);
     if (!m) continue;
     const description = m[1].replace(/^\d{4,}\s+/, "").replace(/\s{2,}/g, " ").trim();
     const price = parseFloat(m[2]);
@@ -466,6 +690,7 @@ function amazonItemIsFood(description) {
 /** The category for an Amazon order, from what was bought: grocery, houseware or other. */
 export function amazonCategory(items, text = "") {
   if (/whole foods|amazon fresh/i.test(text)) return "grocery";
+  if (mostlyShopping(items)) return "shopping";
   let food = 0, house = 0;
   for (const i of items || []) {
     const f = amazonItemIsFood(i.description);

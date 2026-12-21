@@ -8,8 +8,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Track It">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="theme-color" content="#f4ecdc" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#17130f" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F1F6F4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#172B36" media="(prefers-color-scheme: dark)">
   <link rel="apple-touch-icon" href="icon-180.png">
   <link rel="icon" type="image/png" href="icon-180.png">
   <link rel="manifest" href="manifest.webmanifest">
@@ -21,6 +21,7 @@
     <nav id="tabbar" hidden></nav>
   </div>
   <div id="sheet" class="sheet" hidden></div>
+  <div id="picker" class="sheet picker" hidden></div>
   <div id="busy" class="busy" hidden><div class="busy-card"><div class="spinner"></div><p id="busy-text">Reading receipt…</p></div></div>
   <div id="toast" class="toast" hidden></div>
 
@@ -28,6 +29,7 @@
   <input id="pick-library" type="file" accept="image/*" hidden>
   <input id="pick-shots" type="file" accept="image/*" multiple hidden>
   <input id="pick-file" type="file" accept="application/pdf,image/*" hidden>
+  <input id="pick-home" type="file" accept="application/pdf,image/*" hidden>
 
   <script type="module" src="app.js"></script>
 </body>
