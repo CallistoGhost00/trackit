@@ -591,6 +591,64 @@ export function rideService(text) {
   return lyft ? "Lyft" : "Uber";
 }
 
+/**
+ * Reads an Uber or Lyft ride receipt. Uber prints "Total $0.00" when the ride went on a family profile
+ * or was covered by credits, so the real cost comes from the payment line or the fare lines.
+ * Returns { total, fare, tip, paid, paidBy }.
+ */
+export function parseRide(text) {
+  const lines = String(text || "").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const AMT = /(-|−)?\s?\$\s?(\d{1,3}(?:,\d{3})*\.\d{2})/;
+  const num = (m) => (m[1] ? -1 : 1) * Number(m[2].replace(/,/g, ""));
+  const pairs = [];
+  let section = "fare";
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^payments?$/i.test(l) || /^paid (by|with)\b/i.test(l) && !AMT.test(l)) { section = "pay"; if (/^paid by/i.test(l)) pairs.push({ label: l, amount: null, section }); continue; }
+    if (/^(switch payment|download pdf|report lost item|contact support|you rode with|rate (your|or tip)|map data|privacy|help)\b/i.test(l)) { if (section === "pay") section = "end"; }
+    const m = l.match(AMT);
+    if (!m) continue;
+    let label = l.replace(AMT, "").replace(/[•·:]+/g, " ").trim();
+    if (!label && i > 0 && !AMT.test(lines[i - 1])) label = lines[i - 1];
+    pairs.push({ label, amount: num(m), section });
+  }
+  const isTotal = (p) => /^total\b/i.test(p.label);
+  const earned = (p) => /credits? earned|you earned|points|rewards? earned/i.test(p.label);
+  const totalPair = pairs.find((p) => isTotal(p) && p.section === "fare");
+  const parts = pairs.filter((p) => p.section === "fare" && !isTotal(p) && !earned(p) && p.amount != null && !/apple pay|google pay|paypal|venmo|visa|master ?card|amex|american express|discover|card ending/i.test(p.label)
+    && /fare|fee|surcharge|toll|tip|wait|tax|airport|distance|time|minimum|promotion|discount|savings|credit|adjustment|reservation|cancellation|service/i.test(p.label)
+    && !/subtotal/i.test(p.label));
+  const round = (v) => Math.round(v * 100) / 100;
+  const fare = round(parts.reduce((a, p) => a + p.amount, 0));
+  const tip = round(parts.filter((p) => /\btip\b/i.test(p.label)).reduce((a, p) => a + p.amount, 0));
+  // What was charged: the Payments section, or a payment line anywhere ("Apple Pay (MasterCard) $14.41").
+  const PAY = /apple pay|google pay|paypal|venmo|\bvisa\b|master ?card|\bamex\b|american express|discover|debit|credit card|card ending|lyft cash|uber cash|gift card|\bcash\b/i;
+  const payLines = pairs.filter((p) => p.amount > 0 && !isTotal(p) && (p.section === "pay" || PAY.test(p.label)));
+  const paid = round(payLines.reduce((a, p) => a + p.amount, 0));
+  const who = pairs.find((p) => /^paid by\s+(.+)/i.test(p.label));
+  const paidBy = who ? who.label.replace(/^paid by\s+/i, "").replace(AMT, "").trim() : "";
+  const shown = totalPair ? totalPair.amount : null;
+  const total = shown > 0 ? shown : paid > 0 ? paid : fare > 0 ? fare : 0;
+  // The day of the ride: "…ON DECEMBER 12, 2026 AT 8:40 PM" or "Dec 21, 2026 2:07 PM" (not the forwarding header's date).
+  let date = null;
+  for (const l of lines) {
+    if (/^(sent|date|from|to|subject|cc)\s*:/i.test(l)) continue;
+    const m = l.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})\b/i);
+    if (m) { const d = new Date(`${m[1].slice(0, 3)} ${m[2]} ${m[3]}`); if (!isNaN(d)) { date = d; break; } }
+  }
+  return { total, shown, fare, tip, paid, paidBy, date };
+}
+
+/** Takes pickup and drop-off addresses out of ride receipt text before it's saved. */
+export function scrubRideAddresses(text) {
+  return String(text || "").split("\n").map((l) => {
+    if (/^\s*(pickup|pick-up|pick up|drop-?off|destination|from|to)\b.*\d{1,6}\s+\w+/i.test(l) && !/@/.test(l)) return l.replace(/(\b(pickup|pick-up|pick up|drop-?off|destination|from|to)\b[^\d]*)\d.*$/i, "$1[address removed]");
+    if (/your ride to\b/i.test(l)) return l.replace(/(your ride to)\s+.*?(\s+on\s+\w+ \d{1,2},?\s+\d{4}.*)?$/i, (_, a, b) => `${a} [address removed]${b || ""}`);
+    if (/^\s*\d{1,6}\s+[\w .'-]+\b(st|street|ave|avenue|rd|road|blvd|boulevard|dr|drive|ln|lane|way|ct|court|pl|place|pike|hwy|highway|ter|terrace|cir|circle|pkwy|parkway)\b\.?(\s+(nw|ne|sw|se|n|s|e|w))?\b/i.test(l)) return "[address removed]";
+    return l;
+  }).join("\n");
+}
+
 // ── Uber Eats and DoorDash
 
 /**

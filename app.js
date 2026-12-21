@@ -2,7 +2,7 @@ import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { CONFIG } from "./config.js";
 import { CURRENCIES, isSupported, symbolFor, formatIn, detectCurrency, rateToUSD } from "./currency.js";
 import { HOME_KINDS, HOME_KEYS, homeTotals, isPepco, isRentStatement, parsePepco, parseRentStatement } from "./home.js";
-import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName, mostlyShopping, travelKind, LIQUOR_STORE, rideService } from "./parser.js";
+import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName, mostlyShopping, travelKind, LIQUOR_STORE, rideService, parseRide, scrubRideAddresses } from "./parser.js";
 import { clean, riskyDocument } from "./privacy.js";
 import { readReturn, findPurchase, confidentMatch, matchItems, sameStore } from "./returns.js";
 
@@ -2446,7 +2446,7 @@ function inboxGuess(item) {
   const hints = messageHints(text.split("\n\n")[0]);
   const guess = {
     store: known?.name || hints.merchant || senderName(item.sender) || p.merchant || item.subject || "Receipt",
-    total: p.total,
+    total: rideService(`${item.subject || ""}\n${text}`) ? (parseRide(text).total || p.total) : p.total,
     currency: detectCurrency(text),
   };
   inboxGuesses.set(item.id, guess);
@@ -2484,7 +2484,8 @@ async function reviewInbox(id) {
       applyText(d, item.body_text.split("\n"));
       if (!knownMerchant(item.body_text) && guess.store && !d.keepItems) d.merchant = guess.store;
       const hints = messageHints(item.body_text.split("\n\n")[0]);
-      if (hints.delivery) { d.category = "delivery"; d.merchant = hints.delivery; d.items = []; }
+      if (d.isRide) { /* Uber or Lyft ride: already sorted out */ }
+      else if (hints.delivery) { d.category = "delivery"; d.merchant = hints.delivery; d.items = []; }
       else if (hints.restaurant) { d.category = "restaurant"; d.items = []; }
       d.note = d.total > 0
         ? "Read from the message text. Give the total a quick check."
@@ -2968,6 +2969,13 @@ function finishReading(d, text, rawTotal) {
     d.category = "rides";
     if (!d.merchant || /uber|lyft/i.test(d.merchant)) d.merchant = ride;
     d.items = [];
+    // Uber shows "Total $0.00" on a family profile or when credits cover it: use what was actually paid.
+    const r = parseRide(text);
+    if (r.total > 0) d.total = r.total;   // what was charged, not the biggest line (Lyft has no "Total")
+    if (r.date && r.date <= new Date()) d.date = toDay(r.date);
+    if (d.rawText) d.rawText = scrubRideAddresses(d.rawText);
+    if (r.paidBy && !/paid by/i.test(d.notes || "")) d.notes = [d.notes, `Paid by ${r.paidBy} (family profile)`].filter(Boolean).join("\n");
+    d.isRide = true;
   }
   if (["grocery", "houseware", "other"].includes(d.category) && d.items?.length && mostlyShopping(d.items)) {
     d.category = "shopping";
