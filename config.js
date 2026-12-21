@@ -7,7 +7,7 @@ export const CONFIG = {
 
   // Supabase → Project Settings → API Keys → Publishable key (starts with sb_publishable_)
   // This key is meant to be inside apps. Your data is protected by the sign-in.
-  supabaseKey: "sb_publishable_q91Jv1m9lLCFXvpXKt_xQQ_Lx-S1eKY_",
+  supabaseKey: "sb_publishable_q91Jv1m9lLCFXvpXKt_xQQ_LxS1eKY_",
 
   // Leave these as they are.
   imageBucket: "receipts",
