@@ -124,6 +124,13 @@ const KNOWN = [
   ["texaco", "Texaco", "gas"], ["7-eleven", "7-Eleven", "gas"], ["quiktrip", "QuikTrip", "gas"], ["racetrac", "RaceTrac", "gas"],
   ["love's", "Love's", "gas"], ["pilot", "Pilot", "gas"], ["casey's", "Casey's", "gas"], ["cumberland farms", "Cumberland Farms", "gas"],
   ["bp", "BP", "gas"], ["arco", "ARCO", "gas"], ["phillips 66", "Phillips 66", "gas"], ["conoco", "Conoco", "gas"],
+  ["jiffy lube", "Jiffy Lube", "gas"], ["valvoline", "Valvoline", "gas"], ["take 5", "Take 5 Oil Change", "gas"], ["midas", "Midas", "gas"],
+  ["meineke", "Meineke", "gas"], ["firestone", "Firestone", "gas"], ["pep boys", "Pep Boys", "gas"], ["goodyear", "Goodyear", "gas"],
+  ["discount tire", "Discount Tire", "gas"], ["mr. tire", "Mr. Tire", "gas"], ["mr tire", "Mr. Tire", "gas"], ["ntb", "NTB", "gas"],
+  ["tires plus", "Tires Plus", "gas"], ["les schwab", "Les Schwab", "gas"], ["monro", "Monro", "gas"], ["mavis", "Mavis Tires", "gas"],
+  ["autozone", "AutoZone", "gas"], ["advance auto", "Advance Auto Parts", "gas"], ["o'reilly auto", "O'Reilly Auto Parts", "gas"], ["napa auto", "NAPA Auto Parts", "gas"],
+  ["mister car wash", "Mister Car Wash", "gas"], ["mr. wash", "Mr. Wash", "gas"], ["waterway", "Waterway Car Wash", "gas"],
+  ["safelite", "Safelite", "gas"], ["caliber collision", "Caliber Collision", "gas"], ["maaco", "Maaco", "gas"], ["sheehy", "Sheehy", "gas"],
   ["home depot", "The Home Depot", "houseware"], ["lowe's", "Lowe's", "houseware"], ["homegoods", "HomeGoods", "houseware"],
   ["ikea", "IKEA", "houseware"], ["wayfair", "Wayfair", "houseware"], ["bed bath", "Bed Bath & Beyond", "houseware"],
   ["crate & barrel", "Crate & Barrel", "houseware"], ["pottery barn", "Pottery Barn", "houseware"], ["williams sonoma", "Williams Sonoma", "houseware"],
@@ -184,7 +191,7 @@ const KNOWN = [
 ];
 
 /** Liquor stores: their own line in a trip's cost. */
-export const LIQUOR_STORE = /liquor|wine (&|and) spirits|spirits|total wine|bevmo|abc store|alcohol beverage services|\babs\b.*(montgomery|county)|beer (&|and) wine|bottle shop|package store/i;
+export const LIQUOR_STORE = /liquor|wine (&|and) spirits|spirits|total wine|bevmo|abc store|alcohol beverage services|\babs\b.*(montgomery|county)|montgomery county (abs|alcohol|liquor)|county (abs|alcohol beverage)|beer (&|and) wine|bottle shop|package store/i;
 
 const RESTAURANT = ["server", "table", "guest", "guests", "gratuity", "tip", "dine in", "dine-in", "take out", "takeout",
   "to go", "carryout", "entree", "appetizer", "beer", "wine", "cocktail", "restaurant", "grill", "cafe", "pizza",
@@ -193,7 +200,8 @@ const GROCERY = ["produce", "grocery", "groceries", "dairy", "deli", "bakery", "
   "bread", "organic", "frozen", "ebt", "snap", "bag fee", "you saved", "member savings", "loyalty", "supermarket",
   "market", "foods"];
 
-const GAS = ["gallons", "gal", "unleaded", "fuel", "diesel", "pump", "premium", "regular", "price/gal", "ppg"];
+const GAS = ["gallons", "gal", "unleaded", "fuel", "diesel", "pump", "premium", "regular", "price/gal", "ppg",
+  "oil change", "synthetic oil", "tire rotation", "car wash", "alignment", "brake pads", "wiper blades", "state inspection", "emissions test", "vin", "odometer", "mileage"];
 const PHARMACY = ["rx", "prescription", "pharmacy", "pharmacist", "copay", "co-pay", "patient", "clinic", "medical", "physician",
   "urgent care", "diagnosis", "dds", "ibuprofen", "acetaminophen", "tylenol", "advil"];
 const TRAVEL = ["flight", "airline", "airlines", "boarding", "itinerary", "e-ticket", "eticket", "hotel", "resort", "check-in", "check-out",
@@ -225,7 +233,7 @@ export function knownMerchant(text) {
 export function guessCategory(text) {
   const known = knownMerchant(text);
   if (known) return known.category;
-  if (LIQUOR_STORE.test(String(text || "").split("\n").slice(0, 6).join(" "))) return "other";
+  if (LIQUOR_STORE.test(String(text || "").split("\n").slice(0, 6).join(" "))) return "grocery";
   const scores = [
     ["gas", GAS.filter((w) => hasWord(w, text)).length * 2],
     ["restaurant", RESTAURANT.filter((w) => hasWord(w, text)).length],
@@ -240,6 +248,30 @@ export function guessCategory(text) {
 
 // ── Grocery items and food types
 
+// Beer, wine and liquor: a food type in Groceries, with its own split.
+export const ALCOHOL_TYPES = {
+  beer: { title: "Beer", color: "#c99a00" },
+  wine: { title: "Wine", color: "#7a2e4a" },
+  spirits: { title: "Spirits & Liquor", color: "#8a5a2b" },
+  seltzer: { title: "Hard Seltzer & Cider", color: "#3f9fc4" },
+  other: { title: "Other Alcohol", color: "#9b9085" },
+};
+const ALCOHOL_WORDS = {
+  beer: ["beer", "ipa", "lager", "pilsner", "stout", "porter", "pale ale", "wheat ale", "amber ale", "craft beer", "bud light", "budweiser", "coors",
+    "miller lite", "michelob", "corona", "modelo", "heineken", "stella artois", "guinness", "blue moon", "sam adams", "samuel adams",
+    "yuengling", "dos equis", "pacifico", "sierra nevada", "dogfish", "goose island", "lagunitas", "kona", "6pk btl", "12pk can", "malt beverage"],
+  wine: ["wine", "cabernet", "cab sauv", "merlot", "pinot", "chardonnay", "sauvignon", "riesling", "rose wine", "rosé", "prosecco", "champagne",
+    "moscato", "malbec", "zinfandel", "syrah", "shiraz", "sangria", "red blend", "white blend", "bordeaux", "chianti", "rioja", "brut",
+    "barefoot", "josh cellars", "kendall jackson", "la crema", "meiomi", "apothic", "19 crimes", "yellow tail", "sutter home", "kim crawford", "sake", "vermouth"],
+  spirits: ["vodka", "whiskey", "whisky", "bourbon", "scotch", "tequila", "mezcal", "spiced rum", "white rum", "dark rum", "brandy", "cognac", "liqueur",
+    "soju", "tito's", "titos", "smirnoff", "grey goose", "absolut", "ketel one", "jack daniel", "jameson", "crown royal", "johnnie walker",
+    "maker's mark", "bulleit", "jim beam", "patron", "don julio", "casamigos", "jose cuervo", "bacardi", "captain morgan", "malibu",
+    "hennessy", "tanqueray", "bombay sapphire", "hendrick", "beefeater", "baileys", "kahlua", "fireball", "aperol", "campari", "triple sec", "1.75l", "750ml"],
+  seltzer: ["hard seltzer", "white claw", "truly", "high noon", "bon & viv", "vizzy", "topo chico hard", "hard cider", "cider", "angry orchard", "twisted tea", "hard lemonade", "mike's hard", "smirnoff ice", "hard kombucha"],
+};
+/** Beer, wine, spirits or hard seltzer, from an item name. */
+export function alcoholKind(description) { return classifyWith(ALCOHOL_WORDS, description); }
+
 export const FOOD_GROUPS = {
   produce: { title: "Produce", color: "#6f9a55" },
   meat: { title: "Meat & Seafood", color: "#b8544a" },
@@ -249,6 +281,7 @@ export const FOOD_GROUPS = {
   frozen: { title: "Frozen", color: "#5a9fa6" },
   snacks: { title: "Snacks & Sweets", color: "#c4728a" },
   drinks: { title: "Drinks", color: "#cf7d45" },
+  alcohol: { title: "Beer, Wine & Liquor", color: "#7a2e4a" },
   deli: { title: "Deli & Prepared", color: "#8d6e5a" },
   household: { title: "Household & Personal", color: "#7d86b0" },
   other: { title: "Other Food", color: "#9b9085" },
@@ -268,12 +301,13 @@ const FOOD_WORDS = {
     "brioche", "english muffin", "pie", "cupcake", "loaf", "naan"],
   pantry: ["bbq", "barbecue", "rice", "pasta", "spaghetti", "penne", "sauce", "cereal", "flour", "sugar", "oil", "olive oil", "beans", "soup",
     "canned", "peanut butter", "jam", "jelly", "spice", "salt", "oats", "oatmeal", "honey", "syrup", "ketchup", "mayo",
-    "mustard", "dressing", "broth", "stock", "noodle", "quinoa", "vinegar", "salsa", "seasoning", "baking", "vanilla", "lentil"],
+    "mustard", "dressing", "broth", "stock", "noodle", "quinoa", "vinegar", "wine vinegar", "cooking wine", "beer batter", "beer-battered", "salsa", "seasoning", "baking", "vanilla", "lentil"],
   frozen: ["frozen", "frz", "frzn", "ice cream", "popsicle", "waffles", "frozen pizza", "gelato", "sorbet", "tater tots"],
   snacks: ["tortilla chips", "chip", "chips", "cracker", "cookie", "candy", "chocolate", "choc", "snack", "popcorn", "pretzel", "granola bar",
     "nuts", "almonds", "cashew", "gummy", "trail mix", "jerky", "doritos", "cheez", "oreo", "goldfish"],
-  drinks: ["water", "soda", "juice", "coffee", "tea", "beer", "wine", "sparkling", "seltzer", "cola", "coke", "pepsi",
-    "sprite", "kombucha", "drink", "lemonade", "gatorade", "energy", "la croix", "lacroix", "oj", "spirits", "vodka", "whiskey"],
+  drinks: ["water", "soda", "juice", "coffee", "tea", "sparkling", "seltzer", "cola", "coke", "pepsi",
+    "sprite", "kombucha", "drink", "lemonade", "gatorade", "energy", "la croix", "lacroix", "oj", "ginger ale", "ginger beer", "root beer", "tonic", "club soda"],
+  alcohol: [...ALCOHOL_WORDS.beer, ...ALCOHOL_WORDS.wine, ...ALCOHOL_WORDS.spirits, ...ALCOHOL_WORDS.seltzer, "alcohol", "liquor", "spirits", "bottle deposit wine"],
   deli: ["deli", "rotisserie", "sandwich", "sushi", "prepared", "hummus", "dip", "salami", "turkey breast deli", "sliced", "pizza"],
   household: ["paper towel", "toilet", "tissue", "detergent", "soap", "shampoo", "conditioner", "toothpaste", "trash bag",
     "garbage bag", "foil", "plastic wrap", "napkin", "cleaner", "dish", "diaper", "wipes", "batteries", "bleach", "lotion",
@@ -504,7 +538,53 @@ export function travelKind(text) {
 }
 
 /** The item types used for a receipt category, or null if that category isn't itemized. */
+// ── Gas & car maintenance
+
+export const CAR_TYPES = {
+  fuel: { title: "Gas", color: "#c99a00" },
+  oil: { title: "Oil Change", color: "#8a5a2b" },
+  wash: { title: "Car Wash", color: "#3f9fc4" },
+  tire_rotation: { title: "Tire Rotation", color: "#5b7d4c" },
+  tire_repair: { title: "Tire Repair", color: "#c26a3d" },
+  tires: { title: "New Tires", color: "#4c5a66" },
+  brakes: { title: "Brakes", color: "#b8544a" },
+  battery: { title: "Battery", color: "#6a5acd" },
+  inspection: { title: "Inspection & Emissions", color: "#2e9e6a" },
+  repair: { title: "Repairs & Parts", color: "#8c6f9c" },
+  other: { title: "Other Car", color: "#9b9085" },
+};
+
+const CAR_WORDS = {
+  fuel: ["gas", "fuel", "unleaded", "regular", "plus", "premium", "diesel", "gallons", "gal", "pump", "e10", "e85", "super", "mid-grade", "midgrade"],
+  oil: ["oil change", "oil & filter", "oil and filter", "synthetic", "full synthetic", "synthetic blend", "conventional oil", "motor oil", "oil filter", "lube", "5w-30", "5w30", "0w-20", "0w20", "5w-20", "10w-30"],
+  wash: ["car wash", "wash", "detail", "detailing", "wax", "vacuum", "interior clean", "unlimited wash", "wash club", "ceramic", "undercarriage"],
+  tire_rotation: ["tire rotation", "rotate tires", "rotation", "rotate & balance", "rotate and balance", "balance", "tire balance"],
+  tire_repair: ["tire repair", "flat repair", "flat tire", "patch", "plug", "puncture", "valve stem", "tpms", "tire pressure sensor"],
+  tires: ["new tire", "tires", "tire", "michelin", "bridgestone", "goodyear tire", "pirelli", "continental", "all season", "all-season", "mount and balance", "mount & balance", "tire disposal"],
+  brakes: ["brake", "brakes", "brake pads", "rotors", "brake fluid", "calipers"],
+  battery: ["battery", "batteries", "jump start", "alternator", "starter"],
+  inspection: ["inspection", "state inspection", "emissions", "emission test", "smog", "safety inspection", "diagnostic", "check engine"],
+  repair: ["repair", "labor", "parts", "alignment", "wiper", "wipers", "wiper blades", "air filter", "cabin filter", "spark plug", "coolant", "antifreeze", "transmission", "fluid", "headlight", "bulb", "windshield", "glass", "body work", "collision", "towing", "tow", "ac recharge", "a/c"],
+};
+export function classifyCar(description) { return classifyWith(CAR_WORDS, description); }
+
+/** What a gas station or car shop receipt was for, from its store name and text (when there are no item lines). */
+export function carKind(text) {
+  const t = String(text || "").toLowerCase();
+  if (/jiffy lube|valvoline|take 5|oil change|synthetic oil|oil & filter/.test(t)) return "oil";
+  if (/car wash|mister car wash|mr\. wash|waterway|wash club|detailing/.test(t)) return "wash";
+  if (/tire rotation|rotate (and|&) balance|rotate tires/.test(t)) return "tire_rotation";
+  if (/flat repair|tire repair|plug (and|&) patch|puncture/.test(t)) return "tire_repair";
+  if (/discount tire|mr\.? tire|ntb|tires plus|les schwab|mavis|new tires?\b/.test(t)) return "tires";
+  if (/brake/.test(t)) return "brakes";
+  if (/inspection|emissions|smog/.test(t)) return "inspection";
+  if (/midas|meineke|firestone|pep boys|monro|autozone|advance auto|o'reilly|napa|safelite|collision|maaco|repair|labor/.test(t)) return "repair";
+  if (/gallons?|\bgal\b|unleaded|fuel|diesel|pump|price\/gal|shell|exxon|mobil|chevron|sunoco|speedway|sheetz|wawa|circle k|marathon|citgo|valero|texaco|7-eleven|bp\b|costco gas|sam's (club )?fuel/.test(t)) return "fuel";
+  return "other";
+}
+
 export function typesFor(category) {
+  if (category === "gas") return CAR_TYPES;
   if (category === "grocery") return FOOD_GROUPS;
   if (category === "houseware") return HOUSE_TYPES;
   if (category === "shopping" || category === "clothing") return SHOPPING_TYPES;
@@ -520,6 +600,7 @@ export function classifyItem(description, category) {
   if (category === "shopping" || category === "clothing") return classifyClothing(description);
   if (category === "pharmacy") return classifyPharmacy(description);
   if (category === "travel") return classifyTravel(description);
+  if (category === "gas") return classifyCar(description);
   return "other";
 }
 

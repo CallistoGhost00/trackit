@@ -2,7 +2,7 @@ import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { CONFIG } from "./config.js";
 import { CURRENCIES, isSupported, symbolFor, formatIn, detectCurrency, rateToUSD } from "./currency.js";
 import { HOME_KINDS, HOME_KEYS, homeTotals, isPepco, isRentStatement, parsePepco, parseRentStatement } from "./home.js";
-import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName, mostlyShopping, travelKind, LIQUOR_STORE, rideService, parseRide, scrubRideAddresses } from "./parser.js";
+import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName, mostlyShopping, travelKind, LIQUOR_STORE, alcoholKind, ALCOHOL_TYPES, rideService, parseRide, scrubRideAddresses, carKind, CAR_TYPES } from "./parser.js";
 import { clean, riskyDocument } from "./privacy.js";
 import { readReturn, findPurchase, confidentMatch, matchItems, sameStore } from "./returns.js";
 
@@ -14,22 +14,22 @@ const BASE_LIST_COLUMNS = "id,merchant,date,total,tax,category,notes,image_path,
 const BASE_ITEM_COLUMNS = "id,receipt_id,description,quantity,total_price,original_price,item_type";
 // Columns added by later setup files: returns.sql and trips.sql. If one hasn't been run yet, the app
 // carries on without that feature instead of failing.
-const EXTRA = { returns: { list: ["is_return", "return_of"], items: ["return_of_item"] }, trips: { list: ["trip_id", "trip_kind"], items: [] } };
-const have = { returns: true, trips: true };
+const EXTRA = { returns: { list: ["is_return", "return_of"], items: ["return_of_item"] }, trips: { list: ["trip_id", "trip_kind"], items: [] }, cars: { list: ["car"], items: [] } };
+const have = { returns: true, trips: true, cars: true };
 let LIST_COLUMNS = "", ITEM_COLUMNS = "";
 function setColumns() {
   LIST_COLUMNS = [BASE_LIST_COLUMNS, ...Object.keys(EXTRA).filter((k) => have[k]).flatMap((k) => EXTRA[k].list)].join(",");
   ITEM_COLUMNS = [BASE_ITEM_COLUMNS, ...Object.keys(EXTRA).filter((k) => have[k]).flatMap((k) => EXTRA[k].items)].join(",");
 }
 setColumns();
-const ITEMIZED = new Set(["grocery", "houseware", "shopping", "pharmacy", "travel"]);
+const ITEMIZED = new Set(["grocery", "houseware", "shopping", "pharmacy", "travel", "gas"]);
 
 const CATEGORIES = {
   grocery: { title: "Groceries", icon: "cart", color: "var(--green)" },
   restaurant: { title: "Restaurants", icon: "food", color: "var(--orange)" },
   delivery: { title: "Food Delivery", icon: "scooter", color: "var(--teal)" },
   rides: { title: "Uber & Lyft", icon: "car", color: "var(--ride)" },
-  gas: { title: "Gas", icon: "fuel", color: "var(--amber)" },
+  gas: { title: "Gas & Car Maintenance", icon: "fuel", color: "var(--amber)" },
   houseware: { title: "Houseware", icon: "home", color: "var(--purple)" },
   shopping: { title: "Shopping", icon: "shirt", color: "var(--pink)" },
   pharmacy: { title: "Pharmacy & Doctors", icon: "pill", color: "var(--red)" },
@@ -37,6 +37,13 @@ const CATEGORIES = {
   other: { title: "Other", icon: "bag", color: "var(--blue)" },
 };
 const CATEGORY_KEYS = Object.keys(CATEGORIES);
+const CARS = { anuj: { title: "Anuj's Car", color: "var(--blue)" }, jaslin: { title: "Jaslin's Car", color: "var(--pink)" } };
+const CAR_KEYS = Object.keys(CARS);
+/** Whose car a new gas or car receipt is for, until someone changes it: the person adding it. */
+function defaultCar() {
+  const me = (prefs.name || state.session?.user?.email || "").toLowerCase();
+  return /jaslin/.test(me) ? "jaslin" : /anuj/.test(me) ? "anuj" : "";
+}
 
 const configured =
   !CONFIG.supabaseUrl.includes("YOUR-PROJECT") && !CONFIG.supabaseKey.includes("YOUR-PUBLISHABLE");
@@ -130,6 +137,7 @@ function byNewest(a, b) {
 function storeName(r) { return r.merchant?.trim() || "Unknown store"; }
 function categoryOf(r) {
   if (r.category === "clothing") return "shopping";   // the earlier name
+  if (r.category === "other" && LIQUOR_STORE.test(r.merchant || "")) return "grocery";   // liquor stores now count as groceries
   if (r.category === "travel" && /^(uber|lyft)\b/i.test(r.merchant || "") && !/eats/i.test(r.merchant || "")) return "rides";   // saved before rides had their own place
   return CATEGORIES[r.category] ? r.category : "other";
 }
@@ -1134,14 +1142,16 @@ function stackedBars(trend, keys, colorOf, label) {
 
 function renderInsights() {
   let html = header("Insights");
-  html += `<div class="seg-tabs five">${[["month", "This month"], ["rent", "Rent"], ["rides", "Uber &amp; Lyft"], ["restaurants", "Restaurants"], ["groceries", "Groceries"], ["houseware", "Home"], ["shopping", "Shopping"], ["pharmacy", "Pharmacy &amp; Doctors"], ["vendors", "Stores"]].map(([k, t]) =>
+  html += `<div class="seg-tabs five">${[["month", "This month"], ["rent", "Rent"], ["groceries", "Groceries"], ["restaurants", "Restaurants &amp; Delivery"], ["car", "Gas &amp; Car"], ["rides", "Uber &amp; Lyft"], ["houseware", "Home"], ["shopping", "Shopping"], ["pharmacy", "Pharmacy &amp; Doctors"], ["travel", "Travel"], ["other", "Other"], ["vendors", "Stores"]].map(([k, t]) =>
     `<button class="${state.insight === k ? "on" : ""}" data-action="insight" data-insight="${k}">${t}</button>`).join("")}</div>`;
   if (state.insight === "vendors") return html + renderVendors();
   if (state.insight === "month") return html + renderMonthInsights();
   if (state.insight === "rent") return html + renderRentInsights();
   if (state.insight === "rides") return html + renderRideInsights();
   if (state.insight === "restaurants") return html + renderRestaurantInsights();
-  const cat = { houseware: "houseware", shopping: "shopping", clothing: "shopping", pharmacy: "pharmacy" }[state.insight] || "grocery";
+  if (state.insight === "car") return html + renderCarInsights();
+  if (state.insight === "other") return html + renderSimpleInsights("other");
+  const cat = { houseware: "houseware", shopping: "shopping", clothing: "shopping", pharmacy: "pharmacy", travel: "travel" }[state.insight] || "grocery";
   return html + renderItemInsights(cat);
 }
 
@@ -1491,6 +1501,192 @@ function renderRestaurantInsights() {
   return html;
 }
 
+// ── Insights: gas & car maintenance, and simple tabs for the rest
+
+/** A gas or car receipt split into services: [{ kind, amount }]. Tax and fees go with the biggest line. */
+function carLines(r) {
+  const total = Number(r.total || 0);
+  const items = state.items.filter((i) => i.receipt_id === r.id);
+  if (!items.length) return [{ kind: carKind(`${r.merchant || ""}\n${r.notes || ""}`), amount: total }];
+  const out = new Map();
+  let sum = 0, big = null;
+  for (const i of items) {
+    const k = CAR_TYPES[i.item_type] ? i.item_type : "other";
+    const v = Number(i.total_price) || 0;
+    out.set(k, (out.get(k) || 0) + v); sum += v;
+    if (!big || Math.abs(v) > Math.abs(big.v)) big = { k, v };
+  }
+  if (big && Math.abs(total - sum) >= 0.01) out.set(big.k, out.get(big.k) + (total - sum));
+  return [...out].map(([kind, amount]) => ({ kind, amount }));
+}
+const daysAgo = (day) => Math.round((startOfDay(new Date()) - fromDay(day)) / 86400000);
+function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
+const carOf = (r) => (CARS[r.car] ? r.car : "");
+
+function renderCarInsights() {
+  const now = new Date();
+  const p = state.insightPeriod;
+  const { from, label } = periodRange(p);
+  const all = state.receipts.filter((r) => categoryOf(r) === "gas");
+  const sum = (rs) => rs.reduce((a, r) => a + Number(r.total || 0), 0);
+  const year = all.filter((r) => fromDay(r.date).getFullYear() === now.getFullYear());
+  const inPeriod = all.filter((r) => fromDay(r.date) >= from).sort(byNewest);
+  const pTotal = sum(inPeriod);
+  let html = `<div class="tiles">
+    <div class="tile"><span>This month</span><b>${money(sum(all.filter((r) => sameMonth(fromDay(r.date), now))))}</b></div>
+    <div class="tile"><span>${now.getFullYear()} to date</span><b>${money(sum(year))}</b></div>
+    ${CAR_KEYS.map((k) => `<div class="tile"><span>${CARS[k].title} (${now.getFullYear()})</span><b>${money(sum(year.filter((r) => carOf(r) === k)))}</b></div>`).join("")}
+  </div>`;
+  html += `<div class="chips">${[["month", "This month"], ["ytd", "Year to date"], ["all", "All time"]].map(([k, t]) =>
+    `<button class="chip ${p === k ? "on" : ""}" data-action="insight-period" data-period="${k}">${t}</button>`).join("")}</div>`;
+  if (!have.cars) html += `<div class="hint"><b>One setup step:</b> in Supabase, open <b>SQL Editor</b>, paste the file <b>cars.sql</b> and click <b>Run</b>, so each receipt can say whose car it's for.</div>`;
+  if (!inPeriod.length) {
+    return html + `<div class="card empty">${icon("fuel")}<h3>No gas or car receipts ${label}</h3>
+      <p class="muted small">Scan a gas station, oil change, car wash or tire shop receipt. Pick whose car it was for, and it shows up here.</p></div>`;
+  }
+
+  // By car
+  const carKeys = [...CAR_KEYS, ...(inPeriod.some((r) => !carOf(r)) ? [""] : [])];
+  html += `<div class="card"><h2>By car</h2>${carKeys.map((k) => {
+    const rs = inPeriod.filter((r) => carOf(r) === k);
+    const t = sum(rs), n = rs.filter((r) => !isReturnRow(r)).length;
+    const fuel = rs.reduce((a, r) => a + carLines(r).filter((l) => l.kind === "fuel").reduce((b, l) => b + l.amount, 0), 0);
+    const pct = pTotal > 0 ? Math.max(0, (t / pTotal) * 100) : 0;
+    const color = k ? CARS[k].color : "var(--muted)";
+    return `<div class="cat-row"><div class="row"><span class="cat-name" style="color:${color}">${icon("car")}${k ? CARS[k].title : "Car not set"}</span>
+      <span class="num"><b>${money(t)}</b> <span class="muted small">${Math.round(pct)}%</span></span></div>
+      <div class="bar thin"><i style="width:${pct}%;background:${color}"></i></div>
+      <div class="small muted">${n} ${n === 1 ? "receipt" : "receipts"} · gas ${money(fuel)} · car care ${money(t - fuel)}</div></div>`;
+  }).join("")}${carKeys.includes("") ? `<p class="small muted" style="margin:10px 0 0">Open a receipt and tap <b>Edit</b> to pick whose car it was for.</p>` : ""}</div>`;
+
+  // What it went to
+  const byKind = {};
+  for (const r of inPeriod) for (const l of carLines(r)) byKind[l.kind] = (byKind[l.kind] || 0) + l.amount;
+  const kinds = Object.keys(CAR_TYPES).filter((k) => Math.abs(byKind[k] || 0) >= 0.005).sort((a, b) => byKind[b] - byKind[a]);
+  html += `<div class="card"><h2>What it went to</h2>${kinds.map((k) => {
+    const pct = pTotal > 0 ? Math.max(0, (byKind[k] / pTotal) * 100) : 0;
+    return `<div style="margin-bottom:10px"><div class="row"><span><i class="swatch" style="background:${CAR_TYPES[k].color}"></i>${CAR_TYPES[k].title}</span>
+      <span class="num"><b>${money(byKind[k])}</b> <span class="muted small">${Math.round(pct)}%</span></span></div>
+      <div class="bar thin"><i style="width:${pct}%;background:${CAR_TYPES[k].color}"></i></div></div>`;
+  }).join("")}</div>`;
+
+  // Last 6 months: gas vs car care
+  const trend = [];
+  for (let k = 5; k >= 0; k--) {
+    const m = addMonths(startOfMonth(now), -k);
+    let fuel = 0, care = 0;
+    for (const r of all.filter((x) => sameMonth(fromDay(x.date), m))) for (const l of carLines(r)) { if (l.kind === "fuel") fuel += l.amount; else care += l.amount; }
+    trend.push({ month: m, parts: { fuel: Math.max(0, fuel), care: Math.max(0, care) } });
+  }
+  const tc = { fuel: CAR_TYPES.fuel.color, care: "var(--accent)" };
+  html += `<div class="card"><h2>Last 6 months</h2>${stackedBars(trend, ["fuel", "care"], (k) => tc[k], "Gas and car care spending over six months")}
+    <div class="legend"><span><i style="background:${tc.fuel}"></i>Gas</span><span><i style="background:var(--accent)"></i>Car care</span></div></div>`;
+
+  // When each car last had each service (all time)
+  const SERVICES = ["oil", "tire_rotation", "wash", "tire_repair", "tires", "brakes", "inspection", "battery"];
+  const last = {};
+  for (const r of all) {
+    if (isReturnRow(r)) continue;
+    for (const l of carLines(r)) {
+      if (!SERVICES.includes(l.kind)) continue;
+      const key = `${carOf(r)}|${l.kind}`;
+      if (!last[key] || r.date > last[key]) last[key] = r.date;
+    }
+  }
+  const svcCars = carKeys.filter((c) => c || SERVICES.some((s) => last[`|${s}`]));
+  const shown = SERVICES.filter((s) => svcCars.some((c) => last[`${c}|${s}`]));
+  html += `<div class="card"><h2>Last service</h2>`;
+  if (!shown.length) html += `<p class="small muted" style="margin:0">Add an oil change, car wash or tire receipt and you'll see here when each car last had it done.</p>`;
+  else {
+    html += `<div class="svc-grid" style="grid-template-columns: 1.3fr ${svcCars.map(() => "1fr").join(" ")}"><span></span>${svcCars.map((c) => `<b style="color:${c ? CARS[c].color : "var(--muted)"}">${c ? CARS[c].title : "Not set"}</b>`).join("")}
+      ${shown.map((s) => `<span>${CAR_TYPES[s].title}</span>${svcCars.map((c) => {
+        const d = last[`${c}|${s}`];
+        if (!d) return `<span class="muted">—</span>`;
+        const ago = daysAgo(d);
+        const late = s === "oil" && ago > 180;
+        return `<span${late ? ' class="late"' : ""}>${fmtShort(fromDay(d))}<small>${ago <= 0 ? "today" : ago < 60 ? `${ago} days ago` : `${Math.round(ago / 30)} months ago`}</small></span>`;
+      }).join("")}`).join("")}</div>`;
+    if (shown.includes("oil") && svcCars.some((c) => last[`${c}|oil`] && daysAgo(last[`${c}|oil`]) > 180)) html += `<p class="small" style="margin:10px 0 0;color:var(--red)">Over 6 months since an oil change. Check your car's manual for how often it needs one.</p>`;
+  }
+  html += `</div>`;
+
+  // Receipts
+  html += `<div class="card"><h2>Receipts</h2>${inPeriod.slice(0, 40).map((r) => {
+    const lines = carLines(r).filter((l) => Math.abs(l.amount) >= 0.005);
+    const what = lines.map((l) => CAR_TYPES[l.kind].title).join(", ");
+    const c = carOf(r);
+    return `<button class="row ride-row" data-action="open" data-id="${esc(r.id)}"><span><i class="swatch" style="background:${c ? CARS[c].color : "var(--muted)"}"></i><b>${esc(storeName(r))}</b>
+      <div class="small muted" style="margin-left:18px">${fmtShort(fromDay(r.date))} · ${esc(what)} · ${c ? CARS[c].title : "car not set"}${isReturnRow(r) ? " · refund" : ""}</div></span>
+      <span class="num">${money(r.total)}</span></button>`;
+  }).join("")}${inPeriod.length > 40 ? `<p class="small muted">Showing the newest 40 of ${inPeriod.length}.</p>` : ""}</div>`;
+  return html;
+}
+
+/** For categories without item types (Other): totals, stores and receipts. */
+function renderSimpleInsights(category) {
+  const now = new Date();
+  const p = state.insightPeriod;
+  const { from, label } = periodRange(p);
+  const cat = CATEGORIES[category];
+  const all = state.receipts.filter((r) => categoryOf(r) === category);
+  const sum = (rs) => rs.reduce((a, r) => a + Number(r.total || 0), 0);
+  const inPeriod = all.filter((r) => fromDay(r.date) >= from).sort(byNewest);
+  const n = inPeriod.filter((r) => !isReturnRow(r)).length;
+  let html = `<div class="tiles">
+    <div class="tile"><span>This month</span><b>${money(sum(all.filter((r) => sameMonth(fromDay(r.date), now))))}</b></div>
+    <div class="tile"><span>${now.getFullYear()} to date</span><b>${money(sum(all.filter((r) => fromDay(r.date).getFullYear() === now.getFullYear())))}</b></div>
+    <div class="tile"><span>All time</span><b>${money(sum(all))}</b></div>
+    <div class="tile"><span>Avg receipt (${p === "month" ? "this month" : p === "ytd" ? now.getFullYear() : "all time"})</span><b>${money(n ? sum(inPeriod) / n : 0)}</b></div>
+  </div>`;
+  html += `<div class="chips">${[["month", "This month"], ["ytd", "Year to date"], ["all", "All time"]].map(([k, t]) =>
+    `<button class="chip ${p === k ? "on" : ""}" data-action="insight-period" data-period="${k}">${t}</button>`).join("")}</div>`;
+  if (!inPeriod.length) return html + `<div class="card empty">${icon(cat.icon)}<h3>No ${esc(cat.title)} receipts ${label}</h3></div>`;
+  const stores = new Map();
+  for (const r of inPeriod) { const k = storeName(r); const v = stores.get(k) || { name: k, total: 0, visits: 0 }; v.total += Number(r.total || 0); if (!isReturnRow(r)) v.visits++; stores.set(k, v); }
+  const pTotal = sum(inPeriod);
+  html += `<div class="card"><h2>By store</h2>${[...stores.values()].sort((a, b) => b.total - a.total).slice(0, 12).map((v) => {
+    const pct = pTotal > 0 ? Math.max(0, (v.total / pTotal) * 100) : 0;
+    return `<button class="vendor-row" data-action="vendor" data-vendor="${esc(v.name)}"><div class="row"><span><b>${esc(v.name)}</b></span><span class="num"><b>${money(v.total)}</b></span></div>
+      <div class="bar thin"><i style="width:${pct}%;background:${cat.color}"></i></div><div class="small muted">${v.visits} ${v.visits === 1 ? "visit" : "visits"}</div></button>`;
+  }).join("")}</div>`;
+  html += `<div class="card"><h2>Receipts</h2>${inPeriod.slice(0, 40).map((r) => `<button class="row ride-row" data-action="open" data-id="${esc(r.id)}"><span><b>${esc(storeName(r))}</b>
+    <div class="small muted">${fmtShort(fromDay(r.date))}${r.added_by ? ` · ${esc(r.added_by)}` : ""}${r.notes ? ` · ${esc(String(r.notes).split("\n")[0].slice(0, 40))}` : ""}</div></span><span class="num">${money(r.total)}</span></button>`).join("")}</div>`;
+  return html;
+}
+
+/** Groceries: beer vs wine vs spirits, from item lines (and liquor store receipts with no item lines). */
+function alcoholCard(receipts) {
+  const ids = new Set(receipts.map((r) => r.id));
+  const by = {};
+  let total = 0, bottles = 0;
+  const withItems = new Set();
+  for (const i of state.items) {
+    if (!ids.has(i.receipt_id) || i.item_type !== "alcohol") continue;
+    withItems.add(i.receipt_id);
+    const k = ALCOHOL_TYPES[alcoholKind(i.description)] ? alcoholKind(i.description) : "other";
+    const v = Number(i.total_price) || 0;
+    by[k] = (by[k] || 0) + v; total += v; if (v > 0) bottles++;
+  }
+  for (const r of receipts) {
+    if (withItems.has(r.id) || !LIQUOR_STORE.test(r.merchant || "")) continue;
+    if (state.items.some((i) => i.receipt_id === r.id)) continue;
+    const v = Number(r.total) || 0;
+    by.store = (by.store || 0) + v; total += v;
+  }
+  if (Math.abs(total) < 0.005) return "";
+  const TYPES = { ...ALCOHOL_TYPES, store: { title: "Liquor store, items not listed", color: "#b9a99a" } };
+  const keys = Object.keys(TYPES).filter((k) => Math.abs(by[k] || 0) >= 0.005).sort((a, b) => by[b] - by[a]);
+  return `<div class="card"><h2>Beer, wine &amp; liquor</h2>
+    <div class="row" style="margin-bottom:10px"><span class="muted small">${bottles ? `${bottles} ${bottles === 1 ? "item" : "items"}` : ""}</span><span class="num"><b>${money(total)}</b></span></div>
+    ${keys.map((k) => {
+      const pct = total > 0 ? Math.max(0, (by[k] / total) * 100) : 0;
+      return `<div style="margin-bottom:10px"><div class="row"><span><i class="swatch" style="background:${TYPES[k].color}"></i>${TYPES[k].title}</span>
+        <span class="num"><b>${money(by[k])}</b> <span class="muted small">${Math.round(pct)}%</span></span></div>
+        <div class="bar thin"><i style="width:${pct}%;background:${TYPES[k].color}"></i></div></div>`;
+    }).join("")}
+    <p class="small muted" style="margin:4px 0 0">From grocery and liquor store receipts. Drinks at restaurants stay in Restaurants.</p></div>`;
+}
+
 function renderItemInsights(category) {
   const p = state.insightPeriod;
   const g = itemStats(category, p);
@@ -1525,6 +1721,8 @@ function renderItemInsights(category) {
   }
   html += `<p class="small muted" style="margin:6px 0 0">${g.withItems} of ${g.receipts.length} ${word} ${g.receipts.length === 1 ? "receipt has" : "receipts have"} item details.
     ${g.withItems < g.receipts.length ? "Receipts without items aren't in this breakdown. Open one and tap Edit to add items." : ""}</p></div>`;
+
+  if (isGrocery) html += alcoholCard(g.receipts);
 
   // Trend by type
   if (g.trendKeys.length) {
@@ -1816,6 +2014,7 @@ function openEditor(d) {
         `<button type="button" data-cat="${c}" class="${d.category === c ? "on" : ""}">${CATEGORIES[c].title}</button>`).join("")}</div></div>
       <div class="field"><label style="flex:1">${icon("undo")} Return or refund</label>
         <label class="switch"><input type="checkbox" data-action="return-toggle" ${d.isReturn ? "checked" : ""}><span></span></label></div>
+      ${carField(d)}
       ${tripFields(d)}
     </div>
     ${d.tripAuto && d.tripId && tripOf(d.tripId) ? `<p class="footnote">${icon("luggage")} Added to the trip <b>${esc(tripOf(d.tripId).name)}</b> because the date falls on it. Change it above if that's wrong.</p>` : ""}
@@ -2679,6 +2878,7 @@ async function saveDraft() {
     original_tax: currency === "USD" ? null : sign * taxAmount,
   };
   if (state.returnsReady) { row.is_return = !!d.isReturn; row.return_of = d.isReturn ? d.returnOf || null : null; }
+  if (have.cars && $("#f-car")) row.car = row.category === "gas" ? $("#f-car").value || null : null;
   if (have.trips && !state.tripsError && $("#f-trip")) { row.trip_id = $("#f-trip").value || null; row.trip_kind = row.trip_id ? $("#f-trip-kind")?.value || null : null; }
   const bucket = sb.storage.from(CONFIG.imageBucket);
   showBusy("Saving…");
@@ -2857,6 +3057,8 @@ document.addEventListener("click", (event) => {
     document.querySelectorAll("#f-cat button").forEach((b) => b.classList.toggle("on", b === cat));
     if (draft) {
       draft.category = cat.dataset.cat;
+      const carRow = $("#f-car-row");
+      if (carRow) carRow.hidden = draft.category !== "gas";
       const types = typesFor(draft.category);
       if (types) {
         for (const it of draft.items || []) {
@@ -2931,7 +3133,7 @@ document.addEventListener("click", (event) => {
             return { ...i, total_price: isReturnRow(r) ? price : Number(i.original_price ?? i.total_price), matchName: o?.description };
           }),
           itemsLoaded: true, isReturn: isReturnRow(r), returnOf: r.return_of || null, returnInfo: {},
-          tripId: r.trip_id || null, tripKind: r.trip_kind || "",
+          tripId: r.trip_id || null, tripKind: r.trip_kind || "", car: r.car || "",
         });
         if (isReturnRow(r)) {
           draft.total = Math.abs(Number(draft.total)); draft.tax = Math.abs(Number(draft.tax));
@@ -3069,6 +3271,14 @@ function returnedItemIds(exceptReceiptId) {
 }
 
 /** Clothing check, then return check, after any reading (Azure, phone, email). */
+function carField(d) {
+  if (!have.cars) return "";
+  const car = d.car ?? (d.existing ? "" : defaultCar());
+  return `<div class="field" id="f-car-row" ${d.category === "gas" ? "" : "hidden"}><label>${icon("car")} Car</label><select id="f-car">
+    <option value="" ${!car ? "selected" : ""}>Not set</option>
+    ${CAR_KEYS.map((k) => `<option value="${k}" ${car === k ? "selected" : ""}>${CARS[k].title}</option>`).join("")}</select></div>`;
+}
+
 function finishReading(d, text, rawTotal) {
   // Uber and Lyft rides (the tip can make them look like a restaurant).
   const ride = rideService(`${d.merchant || ""}\n${text || ""}`);
@@ -3087,6 +3297,20 @@ function finishReading(d, text, rawTotal) {
   if (["grocery", "houseware", "other"].includes(d.category) && d.items?.length && mostlyShopping(d.items)) {
     d.category = "shopping";
     for (const it of d.items) it.item_type = classifyItem(it.description, "shopping");
+  }
+  // Liquor stores: groceries, and what's bought there is beer, wine or liquor.
+  if (LIQUOR_STORE.test(`${d.merchant || ""}\n${String(text || "").split("\n").slice(0, 6).join(" ")}`) && ["other", "grocery", "restaurant"].includes(d.category)) {
+    d.category = "grocery";
+    const live = (d.items || []).filter((i) => !i.removed);
+    if (!live.length && d.total > 0) d.items = [{ description: "Beer, wine & liquor", quantity: null, total_price: Number(d.total), item_type: "alcohol" }];
+    else for (const it of live) if (["other", "drinks", "pantry"].includes(it.item_type || "other") && !/bag|deposit|ice\b|chips|snack/i.test(it.description || "")) it.item_type = "alcohol";
+  }
+  // Gas and car care: one line per service (gas, oil change, car wash…), so Insights can split them.
+  if (d.category === "gas") {
+    const live = (d.items || []).filter((i) => !i.removed);
+    const kind = carKind(`${d.merchant || ""}\n${text || ""}`);
+    if (!live.length && d.total > 0) d.items = [{ description: kind === "fuel" ? "Gas" : CAR_TYPES[kind].title, quantity: null, total_price: Number(d.total), item_type: kind }];
+    else for (const it of live) if (!it.item_type || it.item_type === "other") it.item_type = classifyItem(it.description, "gas") === "other" ? kind : classifyItem(it.description, "gas");
   }
   // Travel: one line per flight, stay or rental, so trips can show flights and hotels separately.
   if (d.category === "travel") {
@@ -3613,6 +3837,7 @@ function tripAction(action, el) {
 document.addEventListener("change", (event) => {
   const t = event.target;
   if (t.dataset?.tripPick && tripPicking) { if (t.checked) tripPicking.checked.add(t.dataset.tripPick); else tripPicking.checked.delete(t.dataset.tripPick); }
+  if (t.id === "f-car" && draft) draft.car = t.value;
   if (t.id === "f-trip") { const row = $("#f-trip-kind-row"); if (row) row.hidden = !t.value; if (draft) draft.tripId = t.value || null; }
   if (t.id === "f-date" && draft && !draft.existing && draft.tripAuto !== false && $("#f-trip")) {
     const trip = tripForDate(t.value);
