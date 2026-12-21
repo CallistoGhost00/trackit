@@ -2,7 +2,7 @@ import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { CONFIG } from "./config.js";
 import { CURRENCIES, isSupported, symbolFor, formatIn, detectCurrency, rateToUSD } from "./currency.js";
 import { HOME_KINDS, HOME_KEYS, homeTotals, isPepco, isRentStatement, parsePepco, parseRentStatement } from "./home.js";
-import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName, mostlyShopping, travelKind, LIQUOR_STORE } from "./parser.js";
+import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName, mostlyShopping, travelKind, LIQUOR_STORE, rideService } from "./parser.js";
 import { clean, riskyDocument } from "./privacy.js";
 import { readReturn, findPurchase, confidentMatch, matchItems, sameStore } from "./returns.js";
 
@@ -28,6 +28,7 @@ const CATEGORIES = {
   grocery: { title: "Groceries", icon: "cart", color: "var(--green)" },
   restaurant: { title: "Restaurants", icon: "food", color: "var(--orange)" },
   delivery: { title: "Food Delivery", icon: "scooter", color: "var(--teal)" },
+  rides: { title: "Uber & Lyft", icon: "car", color: "var(--ride)" },
   gas: { title: "Gas", icon: "fuel", color: "var(--amber)" },
   houseware: { title: "Houseware", icon: "home", color: "var(--purple)" },
   shopping: { title: "Shopping", icon: "shirt", color: "var(--pink)" },
@@ -51,7 +52,7 @@ const state = {
   receipts: [],
   items: [],
   budgets: {},
-  insight: "groceries", // groceries | houseware | vendors
+  insight: "month", // month | rent | rides | groceries | houseware | shopping | pharmacy | vendors
   receiptsView: "list", // list | photos | inbox
   inbox: [],
   mail: null,          // the Outlook connection: { account, connected_at, last_checked, last_error }
@@ -129,6 +130,7 @@ function byNewest(a, b) {
 function storeName(r) { return r.merchant?.trim() || "Unknown store"; }
 function categoryOf(r) {
   if (r.category === "clothing") return "shopping";   // the earlier name
+  if (r.category === "travel" && /^(uber|lyft)\b/i.test(r.merchant || "") && !/eats/i.test(r.merchant || "")) return "rides";   // saved before rides had their own place
   return CATEGORIES[r.category] ? r.category : "other";
 }
 function typeInfo(category, key) {
@@ -689,13 +691,19 @@ function renderOverview() {
   </div>`;
 
   // Summary
-  html += `<div class="card hero"><div class="muted small">${s.isCurrent ? "Spent so far this month" : "Spent this month"}</div>
-    <div class="big">${money(s.spent)}</div>`;
+  const homeMonth = homeTotals(billsIn(state.month)).total;
+  const everything = Math.round((s.spent + homeMonth) * 100) / 100;
+  html += `<div class="card hero"><div class="muted small">${homeMonth ? (s.isCurrent ? "Everything so far this month" : "Everything this month") : (s.isCurrent ? "Spent so far this month" : "Spent this month")}</div>
+    <div class="big">${money(everything)}</div>`;
+  if (homeMonth) {
+    html += `<div class="row small hero-split"><span class="muted">Receipts</span><b class="num">${money(s.spent)}</b></div>
+      <div class="row small hero-split"><span class="muted">Rent &amp; bills</span><b class="num">${money(homeMonth)}</b></div>`;
+  }
   if (s.budget > 0) {
     const left = s.budget - s.spent;
     const pct = Math.min(100, (s.spent / s.budget) * 100);
     html += `<div class="bar"><i style="width:${pct}%;background:${s.spent > s.budget ? "var(--red)" : "var(--accent)"}"></i></div>
-      <div class="row small muted"><span>${left >= 0 ? `${money(left)} left${s.daysLeft > 0 ? ` · ${s.daysLeft} days to go` : ""}` : `${money(-left)} over budget`}</span>
+      <div class="row small muted"><span>${left >= 0 ? `${money(left)} left${homeMonth ? " of your receipts budget" : ""}${s.daysLeft > 0 ? ` · ${s.daysLeft} days to go` : ""}` : `${money(-left)} over budget`}</span>
       <span>Budget ${money(s.budget)}</span></div>`;
     if (s.projected != null) {
       const ok = s.projected <= s.budget;
@@ -705,7 +713,7 @@ function renderOverview() {
   } else {
     html += `<div class="small muted">Set monthly limits in Budgets to track your progress.</div>`;
   }
-  if (s.prev > 0) html += `<div class="small muted" style="margin-top:6px">Last month: ${money(s.prev)}</div>`;
+  if (s.prev > 0) html += `<div class="small muted" style="margin-top:6px">Last month's receipts: ${money(s.prev)}</div>`;
   html += `</div>`;
 
   if (!s.inMonth.length) {
@@ -744,6 +752,9 @@ function renderOverview() {
   }
   return html;
 }
+
+/** Short axis labels so big numbers fit: $500, $2,500, $10k. */
+function axisMoney(t) { return t >= 10000 ? `$${Math.round(t / 1000)}k` : money(t).replace(/\.00$/, ""); }
 
 function niceMax(v) {
   if (v <= 0) return 100;
@@ -1104,7 +1115,7 @@ function stackedBars(trend, keys, colorOf, label) {
   let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}">`;
   for (const t of [0, top / 2, top]) {
     svg += `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)"/>
-      <text x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${money(t).replace(/\.00$/, "")}</text>`;
+      <text x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${axisMoney(t)}</text>`;
   }
   trend.forEach((t, i) => {
     const cx = L + slot * i + slot / 2;
@@ -1123,11 +1134,254 @@ function stackedBars(trend, keys, colorOf, label) {
 
 function renderInsights() {
   let html = header("Insights");
-  html += `<div class="seg-tabs five">${[["groceries", "Groceries"], ["houseware", "Home"], ["shopping", "Shopping"], ["pharmacy", "Pharmacy &amp; Doctors"], ["vendors", "Stores"]].map(([k, t]) =>
+  html += `<div class="seg-tabs five">${[["month", "This month"], ["rent", "Rent"], ["rides", "Uber &amp; Lyft"], ["groceries", "Groceries"], ["houseware", "Home"], ["shopping", "Shopping"], ["pharmacy", "Pharmacy &amp; Doctors"], ["vendors", "Stores"]].map(([k, t]) =>
     `<button class="${state.insight === k ? "on" : ""}" data-action="insight" data-insight="${k}">${t}</button>`).join("")}</div>`;
   if (state.insight === "vendors") return html + renderVendors();
+  if (state.insight === "month") return html + renderMonthInsights();
+  if (state.insight === "rent") return html + renderRentInsights();
+  if (state.insight === "rides") return html + renderRideInsights();
   const cat = { houseware: "houseware", shopping: "shopping", clothing: "shopping", pharmacy: "pharmacy" }[state.insight] || "grocery";
   return html + renderItemInsights(cat);
+}
+
+// ── Insights: everything this month, rent and Uber & Lyft
+
+/** The day of the month a home bill counts on: the day rent was paid, or the day the bill is due. */
+function billDay(b, month) {
+  const when = b.details?.payment?.date || b.due_date;
+  const d = when ? fromDay(when) : null;
+  return d && sameMonth(d, month) ? d.getDate() : 1;
+}
+
+/** Receipts and rent & bills added up day by day: [running total after day 1, day 2, …] up to `days`. */
+function runningTotals(month, days) {
+  const per = {};
+  for (const r of state.receipts) {
+    const d = fromDay(r.date);
+    if (sameMonth(d, month)) per[d.getDate()] = (per[d.getDate()] || 0) + Number(r.total || 0);
+  }
+  for (const b of billsIn(month)) {
+    const t = homeTotals([b]).total;
+    if (t) per[billDay(b, month)] = (per[billDay(b, month)] || 0) + t;
+  }
+  const out = [];
+  let run = 0;
+  for (let d = 1; d <= days; d++) { run += per[d] || 0; out.push(Math.round(run * 100) / 100); }
+  return out;
+}
+
+function runningChart(cur, prev, days, rentDay) {
+  const W = 340, H = 180, L = 48, R = 8, T = 12, B = 22;
+  const top = niceMax(Math.max(...cur, ...prev, 0));
+  const x = (d) => L + ((d - 1) / Math.max(days - 1, 1)) * (W - L - R);
+  const y = (v) => T + (1 - v / top) * (H - T - B);
+  const line = (arr) => arr.map((v, i) => `${i ? "L" : "M"}${x(i + 1).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  let svg = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Running total of everything spent this month, compared with last month">`;
+  for (const t of [0, top / 2, top]) {
+    svg += `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)"/>
+      <text x="${L - 6}" y="${y(t) + 4}" text-anchor="end">${axisMoney(t)}</text>`;
+  }
+  for (const d of [1, 10, 20, days]) svg += `<text x="${x(d)}" y="${H - 6}" text-anchor="middle">${d}</text>`;
+  if (prev.length) svg += `<path d="${line(prev)}" fill="none" stroke="var(--muted)" stroke-width="2" stroke-dasharray="4 4" opacity="0.6"/>`;
+  if (cur.length) {
+    const last = cur.length;
+    svg += `<path d="${line(cur)}L${x(last)},${y(0)}L${x(1)},${y(0)}Z" fill="var(--accent)" opacity="0.13"/>
+      <path d="${line(cur)}" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linejoin="round"/>
+      <circle cx="${x(last)}" cy="${y(cur[last - 1])}" r="4" fill="var(--accent)"/>`;
+    if (rentDay && rentDay <= last) svg += `<text x="${x(rentDay) + 6}" y="${Math.min(H - B - 4, y(cur[rentDay - 1]) + 16)}" style="font-size:10px">Rent ${rentDay === 1 ? "" : "paid "}day ${rentDay}</text>`;
+  }
+  return svg + `</svg>`;
+}
+
+function renderMonthInsights() {
+  const month = state.month;
+  const s = monthStats(month);
+  const home = homeTotals(billsIn(month)).total;
+  const total = Math.round((s.spent + home) * 100) / 100;
+  const name = fmtMonth(month).split(" ")[0];
+  const prevMonth = addMonths(month, -1);
+  const prevDays = new Date(prevMonth.getFullYear(), prevMonth.getMonth() + 1, 0).getDate();
+  const cur = runningTotals(month, s.lastDay);
+  const prev = runningTotals(prevMonth, prevDays);
+  let html = `<div class="month">
+    <button class="round" data-action="month" data-step="-1" aria-label="Previous month">${icon("left")}</button>
+    <strong>${fmtMonth(month)}</strong>
+    <button class="round" data-action="month" data-step="1" aria-label="Next month" ${s.isCurrent ? "disabled" : ""}>${icon("right")}</button>
+  </div>`;
+  html += `<div class="card hero"><div class="muted small">${s.isCurrent ? `Everything in ${name} so far` : `Everything in ${name}`}</div>
+    <div class="big">${money(total)}</div>
+    <div class="small muted">Receipts ${money(s.spent)} + Rent &amp; bills ${money(home)}</div>
+    ${s.isCurrent && !billsIn(month).some((b) => b.source === "rent") ? `<div class="small muted" style="margin-top:6px">${name}'s rent statement isn't added yet. Add it on the Rent tab.</div>` : ""}`;
+  if (s.isCurrent && prev.length) {
+    const then = prev[Math.min(s.lastDay, prevDays) - 1] || 0;
+    if (then > 0) {
+      const diff = total - then;
+      html += `<div class="small muted" style="margin-top:6px">By ${fmtShort(new Date(prevMonth.getFullYear(), prevMonth.getMonth(), Math.min(s.lastDay, prevDays)))} you had spent ${money(then)}, so you're ${money(Math.abs(diff))} ${diff > 0 ? "ahead of" : "behind"} last month</div>`;
+    }
+  } else if (prev.length && prev[prev.length - 1] > 0) {
+    html += `<div class="small muted" style="margin-top:6px">${fmtMonth(prevMonth).split(" ")[0]}: ${money(prev[prev.length - 1])}</div>`;
+  }
+  html += `</div>`;
+  if (total === 0 && !s.inMonth.length) {
+    return html + `<div class="card empty">${icon("chart")}<h3>Nothing for ${name} yet</h3>
+      <p class="muted small">Receipts and rent &amp; bills for ${name} add up here, day by day.</p></div>`;
+  }
+  const rentBill = billsIn(month).find((b) => b.source === "rent");
+  html += `<div class="card"><h2>Running total</h2>${runningChart(cur, prev, s.daysInMonth, rentBill ? billDay(rentBill, month) : 0)}
+    <div class="legend"><span><i style="background:var(--accent)"></i>${name}</span><span><i style="background:var(--muted)"></i>${fmtMonth(prevMonth).split(" ")[0]}</span></div></div>`;
+
+  const rows = [{ title: "Rent &amp; bills", icon: "building", color: "var(--accent)", total: home }]
+    .concat(CATEGORY_KEYS.map((c) => ({ title: esc(CATEGORIES[c].title), icon: CATEGORIES[c].icon, color: CATEGORIES[c].color, total: s.byCat[c] || 0 })))
+    .filter((r) => Math.abs(r.total) >= 0.005).sort((a, b) => b.total - a.total);
+  html += `<div class="card"><h2>What it's made of</h2>${rows.map((r) => {
+    const pct = total > 0 ? Math.max(0, (r.total / total) * 100) : 0;
+    return `<div class="cat-row"><div class="row"><span class="cat-name" style="color:${r.color}">${icon(r.icon)}${r.title}</span>
+      <span class="num"><b>${money(r.total)}</b> <span class="muted small">${Math.round(pct)}%</span></span></div>
+      <div class="bar thin"><i style="width:${pct}%;background:${r.color}"></i></div></div>`;
+  }).join("")}</div>`;
+
+  const trend = [];
+  for (let k = 5; k >= 0; k--) {
+    const m = addMonths(month, -k);
+    const rec = state.receipts.filter((r) => sameMonth(fromDay(r.date), m)).reduce((a, r) => a + Number(r.total || 0), 0);
+    trend.push({ month: m, parts: { bills: Math.max(0, homeTotals(billsIn(m)).total), rec: Math.max(0, rec) } });
+  }
+  const colors = { bills: "var(--accent)", rec: "var(--pop)" };
+  html += `<div class="card"><h2>Last 6 months, everything</h2>${stackedBars(trend, ["bills", "rec"], (k) => colors[k], "Everything spent each month for six months")}
+    <div class="legend"><span><i style="background:var(--accent)"></i>Rent &amp; bills</span><span><i style="background:var(--pop)"></i>Everything else</span></div>
+    <div class="small muted" style="margin-top:6px">${trend.map((t) => `${t.month.toLocaleDateString(undefined, { month: "short" })} ${money(t.parts.bills + t.parts.rec).replace(/\.\d\d$/, "")}`).join(" · ")}</div></div>`;
+  return html;
+}
+
+function renderRentInsights() {
+  const now = new Date();
+  const p = state.insightPeriod;
+  const { from, label } = periodRange(p);
+  const inPeriod = state.homeBills.filter((b) => fromDay(b.month) >= startOfMonth(from) && fromDay(b.month) <= now);
+  const thisMonth = homeTotals(billsIn(now));
+  const yearBills = state.homeBills.filter((b) => fromDay(b.month).getFullYear() === now.getFullYear() && fromDay(b.month) <= now);
+  const yearTotal = homeTotals(yearBills).total;
+  const yearMonths = new Set(yearBills.map((b) => b.month.slice(0, 7))).size;
+  const utilNow = UTILITY_KEYS.reduce((a, k) => a + (thisMonth.by[k] || 0), 0);
+  let html = `<div class="tiles">
+    <div class="tile"><span>This month</span><b>${money(thisMonth.total)}</b></div>
+    <div class="tile"><span>${now.getFullYear()} to date</span><b>${money(yearTotal)}</b></div>
+    <div class="tile"><span>Avg month (${now.getFullYear()})</span><b>${money(yearMonths ? yearTotal / yearMonths : 0)}</b></div>
+    <div class="tile"><span>Utilities this month</span><b>${money(utilNow)}</b></div>
+  </div>`;
+  html += `<div class="chips">${[["month", "This month"], ["ytd", "Year to date"], ["all", "All time"]].map(([k, t]) =>
+    `<button class="chip ${p === k ? "on" : ""}" data-action="insight-period" data-period="${k}">${t}</button>`).join("")}</div>`;
+  if (!inPeriod.length) {
+    return html + `<div class="card empty">${icon("building")}<h3>No rent or bills ${label}</h3>
+      <p class="muted small">Add the apartment's Recent Activity screenshot and your Pepco bill on the Rent tab. Rent, parking, water, sewer, HVAC and electricity show up here.</p>
+      <button class="btn" data-action="go-home">${icon("building")} Go to Rent</button></div>`;
+  }
+  const rows = homeBreakdown(inPeriod);
+  const { total } = homeTotals(inPeriod);
+  const util = rows.filter((r) => UTILITY_KEYS.includes(r.key));
+  const utilTotal = Math.round(util.reduce((a, r) => a + r.total, 0) * 100) / 100;
+  const months = new Set(inPeriod.map((b) => b.month.slice(0, 7))).size;
+  const elecBills = inPeriod.filter((b) => b.source === "electric" && b.usage_kwh != null);
+  const kwh = elecBills.reduce((a, b) => a + Number(b.usage_kwh || 0), 0);
+  const sub = (r) => {
+    if (r.key === "electric" && kwh) return `Pepco · ${kwhFmt(kwh)}${elecBills.length > 1 ? ` over ${elecBills.length} bills` : ""}`;
+    if (months > 1) return `avg ${money(r.total / months)} a month`;
+    return r.parts.length > 1 ? r.parts.map((x) => `${x.amount < 0 ? "Credit" : esc(x.label)} ${money(x.amount)}`).join(" · ") : "";
+  };
+  const line = (r, of) => {
+    const k = HOME_KINDS[r.key];
+    const pct = of > 0 ? Math.max(0, (r.total / of) * 100) : 0;
+    const note = sub(r);
+    return `<div class="cat-row"><div class="row"><span class="cat-name" style="color:${k.color}">${icon(k.icon)}${k.title}</span>
+      <span class="num"><b>${money(r.total)}</b> <span class="muted small">${Math.round(pct)}%</span></span></div>
+      <div class="bar thin"><i style="width:${pct}%;background:${k.color}"></i></div>${note ? `<div class="small muted">${note}</div>` : ""}</div>`;
+  };
+  html += `<div class="card"><h2>Where it went ${p === "month" ? "" : label}</h2>${rows.filter((r) => !UTILITY_KEYS.includes(r.key)).map((r) => line(r, total)).join("")}`;
+  if (util.length) {
+    html += `<div class="row util-head"><b>Utilities</b><span class="num"><b>${money(utilTotal)}</b> <span class="muted small">${total > 0 ? Math.round((utilTotal / total) * 100) : 0}%</span></span></div>
+      ${util.map((r) => line(r, utilTotal)).join("")}
+      <p class="small muted" style="margin:10px 0 0">Each utility's % is its share of the ${money(utilTotal)} in utilities.</p>`;
+  }
+  html += `<div class="row util-head"><b>Total</b><span class="num"><b>${money(total)}</b></span></div></div>`;
+
+  const trend = homeTrend(startOfMonth(now));
+  const utilOf = (t) => UTILITY_KEYS.reduce((a, k) => a + Math.max(0, t.by[k] || 0), 0);
+  const withUtil = trend.filter((t) => utilOf(t) > 0);
+  if (withUtil.length) {
+    const hi = withUtil.reduce((a, t) => (utilOf(t) > utilOf(a) ? t : a));
+    const lo = withUtil.reduce((a, t) => (utilOf(t) < utilOf(a) ? t : a));
+    html += `<div class="card"><h2>Utilities, last 12 months</h2>${homeTrendChart(trend)}
+      ${withUtil.length > 1 ? `<p class="small muted" style="margin:8px 0 0">Highest: ${fmtMonth(hi.month).split(" ")[0]} ${money(utilOf(hi))} · Lowest: ${fmtMonth(lo.month).split(" ")[0]} ${money(utilOf(lo))}</p>` : ""}</div>`;
+  }
+
+  const list = [];
+  for (let m = new Date(now.getFullYear(), 0, 1); m <= now; m = addMonths(m, 1)) {
+    const t = homeTotals(billsIn(m)).total;
+    if (t) list.push({ m, t });
+  }
+  if (list.length) {
+    html += `<div class="card"><h2>Month by month, ${now.getFullYear()}</h2>${list.map((x, i) => {
+      const before = i ? list[i - 1].t : null;
+      const diff = before != null ? x.t - before : null;
+      return `<div class="row" style="padding:6px 0"><span>${fmtMonth(x.m).split(" ")[0]}</span><span class="num"><b>${money(x.t)}</b>${diff != null && Math.abs(diff) >= 0.005
+        ? ` <span class="muted small">${diff > 0 ? "+" : "−"}${money(Math.abs(diff))}</span>` : ""}</span></div>`;
+    }).join("")}</div>`;
+  }
+  return html;
+}
+
+const rideOf = (r) => (/lyft/i.test(`${r.merchant || ""}`) ? "Lyft" : "Uber");
+const RIDE_COLORS = { Uber: "var(--ride)", Lyft: "var(--pink)" };
+
+function renderRideInsights() {
+  const now = new Date();
+  const p = state.insightPeriod;
+  const { from, label } = periodRange(p);
+  const all = state.receipts.filter((r) => categoryOf(r) === "rides");
+  const sum = (rs) => rs.reduce((a, r) => a + Number(r.total || 0), 0);
+  const rides = (rs) => rs.filter((r) => !isReturnRow(r)).length;
+  const month = all.filter((r) => sameMonth(fromDay(r.date), now));
+  const year = all.filter((r) => fromDay(r.date).getFullYear() === now.getFullYear());
+  const inPeriod = all.filter((r) => fromDay(r.date) >= from).sort(byNewest);
+  const pTotal = sum(inPeriod), pRides = rides(inPeriod);
+  let html = `<div class="tiles">
+    <div class="tile"><span>This month</span><b>${money(sum(month))}</b></div>
+    <div class="tile"><span>Rides this month</span><b>${rides(month)}</b></div>
+    <div class="tile"><span>Avg ride (${p === "month" ? "this month" : p === "ytd" ? now.getFullYear() : "all time"})</span><b>${money(pRides ? pTotal / pRides : 0)}</b></div>
+    <div class="tile"><span>${now.getFullYear()} to date</span><b>${money(sum(year))}</b></div>
+  </div>`;
+  html += `<div class="chips">${[["month", "This month"], ["ytd", "Year to date"], ["all", "All time"]].map(([k, t]) =>
+    `<button class="chip ${p === k ? "on" : ""}" data-action="insight-period" data-period="${k}">${t}</button>`).join("")}</div>`;
+  if (!inPeriod.length) {
+    return html + `<div class="card empty">${icon("car")}<h3>No Uber or Lyft rides ${label}</h3>
+      <p class="muted small">Scan or forward an Uber or Lyft ride receipt and it shows up here. Uber Eats food orders stay in Food Delivery.</p></div>`;
+  }
+  html += `<div class="card"><h2>Uber vs Lyft</h2>${["Uber", "Lyft"].map((svc) => {
+    const rs = inPeriod.filter((r) => rideOf(r) === svc);
+    const t = sum(rs), n = rides(rs);
+    const pct = pTotal > 0 ? Math.max(0, (t / pTotal) * 100) : 0;
+    return `<div class="cat-row"><div class="row"><span><i class="swatch" style="background:${RIDE_COLORS[svc]}"></i><b>${svc}</b></span>
+      <span class="num"><b>${money(t)}</b> <span class="muted small">${Math.round(pct)}%</span></span></div>
+      <div class="bar thin"><i style="width:${pct}%;background:${RIDE_COLORS[svc]}"></i></div>
+      <div class="small muted">${n} ${n === 1 ? "ride" : "rides"}${n ? ` · avg ${money(t / n)}` : ""}</div></div>`;
+  }).join("")}<p class="small muted" style="margin:10px 0 0">Uber Eats and DoorDash food orders stay in Food Delivery, not here.</p></div>`;
+
+  const trend = [];
+  for (let k = 5; k >= 0; k--) {
+    const m = addMonths(startOfMonth(now), -k);
+    const rs = all.filter((r) => sameMonth(fromDay(r.date), m));
+    trend.push({ month: m, parts: { Uber: Math.max(0, sum(rs.filter((r) => rideOf(r) === "Uber"))), Lyft: Math.max(0, sum(rs.filter((r) => rideOf(r) === "Lyft"))) } });
+  }
+  html += `<div class="card"><h2>Last 6 months</h2>${stackedBars(trend, ["Uber", "Lyft"], (k) => RIDE_COLORS[k], "Uber and Lyft spending over six months")}
+    <div class="legend"><span><i style="background:var(--ride)"></i>Uber</span><span><i style="background:var(--pink)"></i>Lyft</span></div></div>`;
+
+  html += `<div class="card"><h2>Rides</h2>${inPeriod.slice(0, 40).map((r) => {
+    const trip = r.trip_id ? tripOf(r.trip_id) : null;
+    return `<button class="row ride-row" data-action="open" data-id="${esc(r.id)}"><span><i class="swatch" style="background:${RIDE_COLORS[rideOf(r)]}"></i><b>${rideOf(r)}</b>
+      <div class="small muted" style="margin-left:18px">${fmtShort(fromDay(r.date))}${isReturnRow(r) ? " · refund" : ""}${trip ? ` · <span class="trip-tag">${icon("luggage")}${esc(trip.name || "Trip")}</span>` : ""}</div></span>
+      <span class="num">${money(r.total)}</span></button>`;
+  }).join("")}${inPeriod.length > 40 ? `<p class="small muted">Showing the newest 40 of ${inPeriod.length}.</p>` : ""}</div>`;
+  return html;
 }
 
 function renderItemInsights(category) {
@@ -1699,7 +1953,7 @@ function applyAzure(d, a) {
   d.date = validDay(a.date) || (parsed.date ? toDay(parsed.date) : d.date);
   d.total = a.total > 0 ? a.total : 0;
   d.tax = a.tax ?? parsed.tax ?? 0;
-  d.category = a.receiptType === "receipt.gas" ? "gas" : a.tip > 0 ? "restaurant" : guessCategory(text);
+  d.category = a.receiptType === "receipt.gas" ? "gas" : rideService(text) ? "rides" : a.tip > 0 ? "restaurant" : guessCategory(text);
   d.rawText = clean(text);
   d.riskyFile = riskyDocument(text);
   d.currency = isSupported(a.currency) ? a.currency.toUpperCase() : detectCurrency(text);
@@ -2708,6 +2962,13 @@ function returnedItemIds(exceptReceiptId) {
 
 /** Clothing check, then return check, after any reading (Azure, phone, email). */
 function finishReading(d, text, rawTotal) {
+  // Uber and Lyft rides (the tip can make them look like a restaurant).
+  const ride = rideService(`${d.merchant || ""}\n${text || ""}`);
+  if (ride && ["restaurant", "travel", "other", "rides"].includes(d.category)) {
+    d.category = "rides";
+    if (!d.merchant || /uber|lyft/i.test(d.merchant)) d.merchant = ride;
+    d.items = [];
+  }
   if (["grocery", "houseware", "other"].includes(d.category) && d.items?.length && mostlyShopping(d.items)) {
     d.category = "shopping";
     for (const it of d.items) it.item_type = classifyItem(it.description, "shopping");
@@ -2976,7 +3237,7 @@ function tripBucket(r) {
   if (c === "travel") return TRAVEL_TO_BUCKET[travelKind(`${r.merchant || ""} ${r.notes || ""}`)] || "other";
   if (c === "restaurant" || c === "delivery") return "restaurants";
   if (c === "grocery") return "food";
-  if (c === "gas") return "transport";
+  if (c === "gas" || c === "rides") return "transport";
   if (c === "pharmacy") return "pharmacy";
   if (isOnline(r)) return "online";
   if (c === "shopping" || c === "houseware") return "shopping";

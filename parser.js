@@ -180,7 +180,7 @@ const KNOWN = [
   ["best western", "Best Western", "travel"], ["airbnb", "Airbnb", "travel"], ["vrbo", "Vrbo", "travel"], ["booking.com", "Booking.com", "travel"],
   ["expedia", "Expedia", "travel"], ["hotels.com", "Hotels.com", "travel"], ["priceline", "Priceline", "travel"],
   ["hertz", "Hertz", "travel"], ["avis", "Avis", "travel"], ["enterprise rent", "Enterprise", "travel"], ["national car", "National", "travel"],
-  ["alamo", "Alamo", "travel"], ["sixt", "Sixt", "travel"], ["turo", "Turo", "travel"], ["amtrak", "Amtrak", "travel"], ["lyft", "Lyft", "travel"], ["uber", "Uber", "travel"],
+  ["alamo", "Alamo", "travel"], ["sixt", "Sixt", "travel"], ["turo", "Turo", "travel"], ["amtrak", "Amtrak", "travel"], ["lyft", "Lyft", "rides"], ["uber", "Uber", "rides"],
 ];
 
 /** Liquor stores: their own line in a trip's cost. */
@@ -572,6 +572,23 @@ export function messageHints(text) {
     if (merchant.length > 60 || merchant.length < 2) merchant = "";
   }
   return { merchant, restaurant: RESTAURANT_LINKS.test(t), delivery: deliveryOrder(t).service };
+}
+
+// ── Uber and Lyft rides
+
+const RIDE_WORDS = /thanks for (riding|taking a ride)|you rode with|ride with lyft|your (uber |lyft )?(trip|ride)\b|trip (fare|with)|\bbase fare\b|uber ?x\b|uber (xl|comfort|black|green|pool|share)\b|lyft (xl|standard|shared|preferred|lux|priority)\b|\bpickup\b.*\bdrop.?off\b|\bwait time\b|booking fee/i;
+const RIDE_STRONG = /thanks for riding|you rode with|ride with lyft|trip fare|\bbase fare\b|uber ?x\b/i;
+
+/** "Uber" or "Lyft" when the text is a ride receipt (not an Uber Eats order), else "". */
+export function rideService(text) {
+  const t = String(text || "");
+  const lyft = /\blyft\b/i.test(t), uber = /\buber\b/i.test(t);
+  if (!lyft && !uber) return "";
+  const eats = deliveryOrder(t).service;
+  if (eats && !RIDE_STRONG.test(t)) return "";
+  if (!eats && !RIDE_WORDS.test(t) && !/^\s*(uber|lyft)\b/i.test(t.split("\n").slice(0, 4).join("\n"))) return "";
+  if (lyft && uber) return t.search(/\blyft\b/i) < t.search(/\buber\b/i) ? "Lyft" : "Uber";
+  return lyft ? "Lyft" : "Uber";
 }
 
 // ── Uber Eats and DoorDash

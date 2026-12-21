@@ -22,6 +22,7 @@
   --red: #E0533D;
   --amber: #C99A00;
   --pink: #E04E86;
+  --ride: #2A3A44;
   --sky: #1E9BD7;
   --wine: #9C2F52;
   --serif: "SF Pro Display", -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
@@ -53,6 +54,7 @@
     --red: #FF7A66;
     --amber: #FFC801;
     --pink: #FF7EAE;
+    --ride: #B9CCD3;
     --sky: #5CC4F5;
     --wine: #FF8FA8;
   }
@@ -423,3 +425,10 @@ select#f-cur { text-align: right; text-align-last: right; appearance: none; -web
 .hint.privacy .i, .privacy-field .i { width: 20px; height: 20px; flex: none; color: var(--green); }
 .privacy-field { align-items: flex-start; padding-top: 12px; padding-bottom: 12px; gap: 10px; }
 .privacy-field span { flex: 1; line-height: 1.45; }
+
+/* Insights: rent, rides, everything */
+.hero-split { margin: 2px 0 6px; }
+.util-head { margin: 16px 0 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.ride-row { display: flex; width: 100%; text-align: left; color: var(--text); padding: 7px 0; align-items: flex-start; }
+.trip-tag { color: var(--sky); white-space: nowrap; }
+.trip-tag .i { width: 13px; height: 13px; vertical-align: -2px; margin-right: 2px; }
