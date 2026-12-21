@@ -1,0 +1,477 @@
+// Turns receipt text into store / date / total / tax / category.
+// Used for the category on every receipt, and as the full reader when Azure is off.
+
+const AMOUNT_RE = /(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?!\d)/g;
+
+export function amounts(line) {
+  const out = [];
+  for (const m of line.matchAll(AMOUNT_RE)) {
+    out.push(parseFloat(`${m[1].replace(/,/g, "")}.${m[2]}`));
+  }
+  return out;
+}
+
+function findTotal(lines) {
+  const strong = ["grand total", "amount due", "balance due", "total due", "total amount", "amount paid"];
+  const candidates = [];
+  lines.forEach((line, i) => {
+    const lower = line.toLowerCase();
+    const isSub = /sub[\s-]?total/.test(lower);
+    const isTotal = strong.some((s) => lower.includes(s)) ||
+      (lower.includes("total") && !isSub && !lower.includes("tax") && !lower.includes("saving") &&
+        !lower.includes("items") && !lower.includes("%"));
+    if (!isTotal) return;
+    let found = amounts(line);
+    if (!found.length && i + 1 < lines.length) found = amounts(lines[i + 1]);
+    candidates.push(...found);
+  });
+  if (candidates.length) return Math.max(...candidates);
+  const all = lines.flatMap(amounts).filter((v) => v < 10000);
+  return all.length ? Math.max(...all) : null;
+}
+
+function findTax(lines) {
+  for (const line of lines) {
+    const lower = line.toLowerCase();
+    if (!lower.includes("tax") || /before tax|pre-?tax/.test(lower)) continue;
+    const found = amounts(line);
+    if (found.length) return found[found.length - 1];
+  }
+  return null;
+}
+
+const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, sept: 8, oct: 9, nov: 10, dec: 11 };
+
+function makeDate(y, m, d) {
+  const date = new Date(y, m, d);
+  const earliest = new Date(2000, 0, 1);
+  const latest = new Date(Date.now() + 86400000);
+  if (date.getFullYear() !== y || date.getMonth() !== m || date.getDate() !== d) return null;
+  if (date < earliest || date > latest) return null;
+  return date;
+}
+
+function findDate(lines) {
+  for (const line of lines) {
+    for (const m of line.matchAll(/\b(\d{4})-(\d{2})-(\d{2})\b/g)) {
+      const d = makeDate(+m[1], +m[2] - 1, +m[3]);
+      if (d) return d;
+    }
+    for (const m of line.matchAll(/\b(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})\b/g)) {
+      let year = +m[3];
+      if (year < 100) year += 2000;
+      const d = makeDate(year, +m[1] - 1, +m[2]);
+      if (d) return d;
+    }
+    for (const m of line.matchAll(/\b(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})\b/gi)) {
+      const d = makeDate(+m[3], MONTHS[m[1].toLowerCase()], +m[2]);
+      if (d) return d;
+    }
+  }
+  return null;
+}
+
+function prettify(text) {
+  const t = text.replace(/^[\s\p{P}]+|[\s\p{P}]+$/gu, "");
+  if (t !== t.toUpperCase()) return t;
+  return t.toLowerCase().replace(/\b\p{L}/gu, (c) => c.toUpperCase());
+}
+
+function findMerchant(lines) {
+  const skip = ["welcome", "receipt", "thank", "tel", "phone", "www", ".com", "invoice", "order #"];
+  for (const line of lines.slice(0, 8)) {
+    const lower = line.toLowerCase();
+    const letters = (line.match(/\p{L}/gu) || []).length;
+    if (letters < 3 || letters / Math.max(line.length, 1) <= 0.5) continue;
+    if (skip.some((s) => lower.includes(s))) continue;
+    if (/\d{3}[\s.\-)]*\d{3}[\s.\-]*\d{4}/.test(lower)) continue;
+    if (amounts(line).length) continue;
+    return prettify(line);
+  }
+  return null;
+}
+
+const KNOWN = [
+  // Delivery apps come first: their receipts also name the restaurant.
+  ["uber eats", "Uber Eats", "delivery"], ["ubereats", "Uber Eats", "delivery"], ["doordash", "DoorDash", "delivery"],
+  ["door dash", "DoorDash", "delivery"], ["dashpass", "DoorDash", "delivery"],
+  ["whole foods", "Whole Foods", "grocery"], ["trader joe", "Trader Joe's", "grocery"], ["kroger", "Kroger", "grocery"],
+  ["publix", "Publix", "grocery"], ["walmart", "Walmart", "grocery"], ["aldi", "Aldi", "grocery"],
+  ["safeway", "Safeway", "grocery"], ["costco", "Costco", "grocery"], ["target", "Target", "grocery"],
+  ["wegmans", "Wegmans", "grocery"], ["food lion", "Food Lion", "grocery"], ["stop & shop", "Stop & Shop", "grocery"],
+  ["shoprite", "ShopRite", "grocery"], ["h-e-b", "H-E-B", "grocery"], ["heb", "H-E-B", "grocery"],
+  ["meijer", "Meijer", "grocery"], ["sprouts", "Sprouts", "grocery"], ["harris teeter", "Harris Teeter", "grocery"],
+  ["winn-dixie", "Winn-Dixie", "grocery"], ["albertsons", "Albertsons", "grocery"], ["hannaford", "Hannaford", "grocery"],
+  ["market basket", "Market Basket", "grocery"], ["sam's club", "Sam's Club", "grocery"], ["lidl", "Lidl", "grocery"],
+  ["hy-vee", "Hy-Vee", "grocery"], ["vons", "Vons", "grocery"], ["ralphs", "Ralphs", "grocery"],
+  ["fred meyer", "Fred Meyer", "grocery"], ["giant eagle", "Giant Eagle", "grocery"], ["piggly wiggly", "Piggly Wiggly", "grocery"],
+  ["instacart", "Instacart", "grocery"],
+  ["starbucks", "Starbucks", "restaurant"], ["mcdonald", "McDonald's", "restaurant"], ["chick-fil-a", "Chick-fil-A", "restaurant"],
+  ["chipotle", "Chipotle", "restaurant"], ["dunkin", "Dunkin'", "restaurant"], ["taco bell", "Taco Bell", "restaurant"],
+  ["panera", "Panera", "restaurant"], ["burger king", "Burger King", "restaurant"], ["domino's", "Domino's", "restaurant"],
+  ["pizza hut", "Pizza Hut", "restaurant"], ["papa john", "Papa John's", "restaurant"], ["olive garden", "Olive Garden", "restaurant"],
+  ["applebee", "Applebee's", "restaurant"], ["chili's", "Chili's", "restaurant"], ["outback", "Outback", "restaurant"],
+  ["texas roadhouse", "Texas Roadhouse", "restaurant"], ["five guys", "Five Guys", "restaurant"], ["shake shack", "Shake Shack", "restaurant"],
+  ["sweetgreen", "Sweetgreen", "restaurant"], ["panda express", "Panda Express", "restaurant"], ["cracker barrel", "Cracker Barrel", "restaurant"],
+  ["ihop", "IHOP", "restaurant"], ["denny's", "Denny's", "restaurant"], ["popeyes", "Popeyes", "restaurant"],
+  ["buffalo wild wings", "Buffalo Wild Wings", "restaurant"], ["jersey mike", "Jersey Mike's", "restaurant"],
+  ["jimmy john", "Jimmy John's", "restaurant"], ["raising cane", "Raising Cane's", "restaurant"],
+  ["cheesecake factory", "Cheesecake Factory", "restaurant"], ["wendy's", "Wendy's", "restaurant"],
+  ["doordash", "DoorDash", "restaurant"], ["uber eats", "Uber Eats", "restaurant"], ["grubhub", "Grubhub", "restaurant"],
+  ["shell", "Shell", "gas"], ["exxon", "Exxon", "gas"], ["mobil", "Mobil", "gas"], ["chevron", "Chevron", "gas"],
+  ["sunoco", "Sunoco", "gas"], ["speedway", "Speedway", "gas"], ["sheetz", "Sheetz", "gas"], ["wawa", "Wawa", "gas"],
+  ["circle k", "Circle K", "gas"], ["marathon", "Marathon", "gas"], ["citgo", "Citgo", "gas"], ["valero", "Valero", "gas"],
+  ["texaco", "Texaco", "gas"], ["7-eleven", "7-Eleven", "gas"], ["quiktrip", "QuikTrip", "gas"], ["racetrac", "RaceTrac", "gas"],
+  ["love's", "Love's", "gas"], ["pilot", "Pilot", "gas"], ["casey's", "Casey's", "gas"], ["cumberland farms", "Cumberland Farms", "gas"],
+  ["bp", "BP", "gas"], ["arco", "ARCO", "gas"], ["phillips 66", "Phillips 66", "gas"], ["conoco", "Conoco", "gas"],
+  ["home depot", "The Home Depot", "houseware"], ["lowe's", "Lowe's", "houseware"], ["homegoods", "HomeGoods", "houseware"],
+  ["ikea", "IKEA", "houseware"], ["wayfair", "Wayfair", "houseware"], ["bed bath", "Bed Bath & Beyond", "houseware"],
+  ["crate & barrel", "Crate & Barrel", "houseware"], ["pottery barn", "Pottery Barn", "houseware"], ["williams sonoma", "Williams Sonoma", "houseware"],
+  ["at home", "At Home", "houseware"], ["ace hardware", "Ace Hardware", "houseware"], ["menards", "Menards", "houseware"],
+  ["tj maxx", "TJ Maxx", "houseware"], ["marshalls", "Marshalls", "houseware"], ["kirkland's", "Kirkland's", "houseware"],
+  ["the container store", "The Container Store", "houseware"], ["dollar tree", "Dollar Tree", "houseware"],
+];
+
+const RESTAURANT = ["server", "table", "guest", "guests", "gratuity", "tip", "dine in", "dine-in", "take out", "takeout",
+  "to go", "carryout", "entree", "appetizer", "beer", "wine", "cocktail", "restaurant", "grill", "cafe", "pizza",
+  "burger", "tacos", "sushi", "kitchen", "diner", "bistro"];
+const GROCERY = ["produce", "grocery", "groceries", "dairy", "deli", "bakery", "meat", "lb", "bananas", "milk", "eggs",
+  "bread", "organic", "frozen", "ebt", "snap", "bag fee", "you saved", "member savings", "loyalty", "supermarket",
+  "market", "foods"];
+
+const GAS = ["gallons", "gal", "unleaded", "fuel", "diesel", "pump", "premium", "regular", "price/gal", "ppg"];
+const HOUSEWARE = ["hardware", "lumber", "furniture", "bedding", "cookware", "kitchenware", "decor", "towels", "lamp",
+  "curtain", "storage", "garden", "paint", "tools", "appliance", "rug", "pillow"];
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasWord(word, text) {
+  return new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(word)}($|[^\\p{L}\\p{N}])`, "iu").test(text);
+}
+
+export function knownMerchant(text) {
+  for (const [key, name, category] of KNOWN) {
+    if (hasWord(key, text)) return { name, category };
+  }
+  return null;
+}
+
+export function guessCategory(text) {
+  const known = knownMerchant(text);
+  if (known) return known.category;
+  const scores = [
+    ["gas", GAS.filter((w) => hasWord(w, text)).length * 2],
+    ["restaurant", RESTAURANT.filter((w) => hasWord(w, text)).length],
+    ["grocery", GROCERY.filter((w) => hasWord(w, text)).length],
+    ["houseware", HOUSEWARE.filter((w) => hasWord(w, text)).length],
+  ].sort((a, b) => b[1] - a[1]);
+  return scores[0][1] > 0 ? scores[0][0] : "other";
+}
+
+// ── Grocery items and food types
+
+export const FOOD_GROUPS = {
+  produce: { title: "Produce", color: "#6f9a55" },
+  meat: { title: "Meat & Seafood", color: "#b8544a" },
+  dairy: { title: "Dairy & Eggs", color: "#6b8fb0" },
+  bakery: { title: "Bakery & Bread", color: "#b8863b" },
+  pantry: { title: "Pantry", color: "#8c6f9c" },
+  frozen: { title: "Frozen", color: "#5a9fa6" },
+  snacks: { title: "Snacks & Sweets", color: "#c4728a" },
+  drinks: { title: "Drinks", color: "#cf7d45" },
+  deli: { title: "Deli & Prepared", color: "#8d6e5a" },
+  household: { title: "Household & Personal", color: "#7d86b0" },
+  other: { title: "Other Food", color: "#9b9085" },
+};
+
+const FOOD_WORDS = {
+  produce: ["produce", "banana", "apple", "lettuce", "romaine", "tomato", "onion", "potato", "avocado", "avo", "berr", "strawb",
+    "blueb", "raspb", "grape", "lemon", "lime", "orange", "carrot", "celery", "pepper", "broccoli", "spinach", "kale", "cucumber",
+    "cuke", "mushroom", "garlic", "cilantro", "parsley", "salad", "fruit", "veg", "squash", "zucchini", "corn", "peach", "pear",
+    "melon", "cherr", "mango", "pineapple", "cabbage", "cauliflower", "asparagus", "green bean", "herb", "ginger", "kiwi", "plum"],
+  meat: ["chicken", "chkn", "chix", "beef", "steak", "pork", "bacon", "sausage", "turkey", "ham", "ground", "grnd", "salmon",
+    "shrimp", "fish", "tuna", "cod", "tilapia", "lamb", "meat", "wings", "brst", "breast", "thigh", "ribs", "brisket", "hot dog",
+    "meatball", "crab", "lobster", "scallop", "seafood", "veal", "drumstick", "tenderloin", "sirloin", "ribeye"],
+  dairy: ["chocolate milk", "milk", "mlk", "whl", "skim", "2%", "1%", "oat milk", "almond milk", "sour cream", "cream cheese", "cheese", "chs", "chdr", "cheddar", "mozz", "parm", "yogurt", "yogrt", "ygrt", "butter", "cream", "egg",
+    "half & half", "creamer", "cottage", "kefir", "dairy", "brie", "feta"],
+  bakery: ["bread", "bagel", "bun", "rolls", "tortilla", "muffin", "croissant", "cake", "donut", "baguette", "pita", "bakery",
+    "brioche", "english muffin", "pie", "cupcake", "loaf", "naan"],
+  pantry: ["rice", "pasta", "spaghetti", "penne", "sauce", "cereal", "flour", "sugar", "oil", "olive oil", "beans", "soup",
+    "canned", "peanut butter", "jam", "jelly", "spice", "salt", "oats", "oatmeal", "honey", "syrup", "ketchup", "mayo",
+    "mustard", "dressing", "broth", "stock", "noodle", "quinoa", "vinegar", "salsa", "seasoning", "baking", "vanilla", "lentil"],
+  frozen: ["frozen", "frz", "frzn", "ice cream", "popsicle", "waffles", "frozen pizza", "gelato", "sorbet", "tater tots"],
+  snacks: ["tortilla chips", "chip", "chips", "cracker", "cookie", "candy", "chocolate", "choc", "snack", "popcorn", "pretzel", "granola bar",
+    "nuts", "almonds", "cashew", "gummy", "trail mix", "jerky", "doritos", "cheez", "oreo", "goldfish"],
+  drinks: ["water", "soda", "juice", "coffee", "tea", "beer", "wine", "sparkling", "seltzer", "cola", "coke", "pepsi",
+    "sprite", "kombucha", "drink", "lemonade", "gatorade", "energy", "la croix", "lacroix", "oj", "spirits", "vodka", "whiskey"],
+  deli: ["deli", "rotisserie", "sandwich", "sushi", "prepared", "hummus", "dip", "salami", "turkey breast deli", "sliced", "pizza"],
+  household: ["paper towel", "toilet", "tissue", "detergent", "soap", "shampoo", "conditioner", "toothpaste", "trash bag",
+    "garbage bag", "foil", "plastic wrap", "napkin", "cleaner", "dish", "diaper", "wipes", "batteries", "bleach", "lotion",
+    "deodorant", "razor", "sponge", "ziploc", "zip bag", "pet food", "dog food", "cat food", "litter", "vitamin", "medicine",
+    "bag fee", "bottle deposit"],
+};
+
+export function classifyFood(description) {
+  return classifyWith(FOOD_WORDS, description);
+}
+
+// ── Houseware items and types
+
+export const HOUSE_TYPES = {
+  kitchen: { title: "Kitchen & Dining", color: "#cf7d45" },
+  cleaning: { title: "Cleaning & Laundry", color: "#5a9fa6" },
+  bath: { title: "Bath", color: "#6b8fb0" },
+  bedding: { title: "Bedding & Linens", color: "#8c6f9c" },
+  decor: { title: "Decor & Lighting", color: "#c4728a" },
+  furniture: { title: "Furniture", color: "#8d6e5a" },
+  storage: { title: "Storage & Organizing", color: "#5f9479" },
+  tools: { title: "Tools & Hardware", color: "#7d86b0" },
+  garden: { title: "Garden & Outdoor", color: "#6f9a55" },
+  electronics: { title: "Electronics & Small Appliances", color: "#6a7bb5" },
+  other: { title: "Other Houseware", color: "#9b9085" },
+};
+
+const HOUSE_WORDS = {
+  kitchen: ["pan", "skillet", "pot", "knife", "knives", "plate", "plates", "cup", "cups", "mug", "mugs", "utensil", "spatula",
+    "bowl", "bowls", "glass", "glasses", "cookware", "bakeware", "baking sheet", "cutting board", "kettle", "flatware",
+    "fork", "spoon", "dinnerware", "colander", "whisk", "tongs", "food storage", "tumbler", "water bottle", "placemat", "kitchen"],
+  cleaning: ["cleaner", "cleaning", "mop", "broom", "sponge", "detergent", "bleach", "vacuum", "duster", "laundry", "hamper",
+    "trash can", "wastebasket", "dish soap", "scrub", "wipes", "gloves", "lint", "iron", "ironing", "swiffer", "lysol", "clorox"],
+  bath: ["towel", "towels", "bath", "shower", "shower curtain", "shower liner", "toilet", "soap dispenser", "toothbrush holder", "bath mat", "plunger", "vanity", "washcloth"],
+  bedding: ["sheet", "sheets", "pillow", "pillows", "blanket", "duvet", "comforter", "quilt", "mattress", "curtain", "curtains",
+    "drape", "throw", "linen", "bedspread", "pillowcase", "bed skirt"],
+  decor: ["frame", "candle", "candles", "vase", "wall art", "mirror", "rug", "lamp", "decor", "wreath", "clock", "faux",
+    "artificial", "lights", "string light", "lantern", "figurine", "ornament", "doormat"],
+  furniture: ["chair", "table", "desk", "shelf", "shelves", "bookcase", "sofa", "couch", "dresser", "nightstand", "stool",
+    "bench", "cabinet", "ottoman", "bed frame", "headboard", "futon", "tv stand"],
+  storage: ["bin", "bins", "basket", "baskets", "box", "boxes", "organizer", "hanger", "hangers", "container", "containers",
+    "drawer", "rack", "tote", "hook", "hooks", "caddy"],
+  tools: ["screw", "screws", "drill", "hammer", "tape", "bulb", "light bulb", "nail", "nails", "paint", "brush", "wrench",
+    "pliers", "screwdriver", "glue", "caulk", "lumber", "anchor", "ladder", "filter", "batteries", "battery", "lock", "hinge",
+    "sandpaper", "toolbox", "level", "saw", "outlet", "switch", "pipe", "fitting"],
+  garden: ["hose", "soil", "potting", "seed", "seeds", "planter", "mulch", "grill", "patio", "outdoor", "garden", "fertilizer",
+    "plant", "plants", "flower", "flowers", "shovel", "rake", "sprinkler", "bird", "lawn", "weed", "pots"],
+  electronics: ["cable", "charger", "hdmi", "usb", "extension cord", "power strip", "speaker", "smart plug", "remote",
+    "toaster", "blender", "mixer", "coffee maker", "air fryer", "microwave", "fan", "heater", "humidifier", "appliance"],
+};
+
+/** Length of the longest word from the table found in the description (0 if none). */
+function matchLength(table, description) {
+  const text = ` ${String(description || "").toLowerCase()} `;
+  let best = 0;
+  for (const words of Object.values(table)) {
+    for (const w of words) if (w.length > best && new RegExp(`(^|[^a-z])${escapeRe(w)}`).test(text)) best = w.length;
+  }
+  return best;
+}
+
+function classifyWith(table, description) {
+  const text = ` ${String(description || "").toLowerCase()} `;
+  let best = "other", bestLen = 0;
+  for (const [group, words] of Object.entries(table)) {
+    for (const w of words) {
+      if (w.length > bestLen && new RegExp(`(^|[^a-z])${escapeRe(w)}`).test(text)) {
+        best = group;
+        bestLen = w.length;
+      }
+    }
+  }
+  return best;
+}
+
+export function classifyHouseware(description) {
+  return classifyWith(HOUSE_WORDS, description);
+}
+
+/** The item types used for a receipt category, or null if that category isn't itemized. */
+export function typesFor(category) {
+  if (category === "grocery") return FOOD_GROUPS;
+  if (category === "houseware") return HOUSE_TYPES;
+  return null;
+}
+
+/** Sorts one line item: food type for groceries, houseware type for houseware. */
+export function classifyItem(description, category) {
+  if (category === "grocery") return classifyFood(description);
+  if (category === "houseware") return classifyHouseware(description);
+  return "other";
+}
+
+const NOT_ITEMS = /(sub[\s-]?total|total|tax|balance|change|cash|visa|master|amex|debit|credit|card|tender|payment|savings|you saved|discount|coupon|points|reward|auth|approval|ref #|tip)/i;
+
+/** Best-effort item lines from on-phone reading (Azure returns items directly). */
+export function parseItems(rawLines) {
+  const items = [];
+  for (const raw of rawLines) {
+    const line = raw.trim();
+    if (!line || NOT_ITEMS.test(line)) continue;
+    const m = line.match(/^(.*?[A-Za-z].*?)\s+\$?(\d{1,4}\.\d{2})\s*[A-Z]{0,2}$/);
+    if (!m) continue;
+    const description = m[1].replace(/^\d{4,}\s+/, "").replace(/\s{2,}/g, " ").trim();
+    const price = parseFloat(m[2]);
+    if (description.length < 2 || !(price > 0)) continue;
+    items.push({ description, total_price: price, quantity: null });
+  }
+  return items.slice(0, 120);
+}
+
+export function parseReceipt(rawLines) {
+  const lines = rawLines.map((l) => l.trim()).filter(Boolean);
+  const text = lines.join("\n");
+  const known = knownMerchant(text);
+  return {
+    merchant: known?.name ?? findMerchant(lines),
+    date: findDate(lines),
+    total: findTotal(lines),
+    tax: findTax(lines),
+    category: known?.category ?? guessCategory(text),
+  };
+}
+
+
+// ── Texted and emailed receipt messages
+
+const RESTAURANT_LINKS = /toasttab\.com|grubhub\.com|seamless\.com|chownow\.com|olo\.com|opentable\.com|spoton\.com|resy\.com/i;
+
+/**
+ * Hints from a short message such as "Receipt for Order #74 at Sixty Vines - Gaithersburg: https://…".
+ * Returns { merchant, restaurant }: the store name without its location, and whether the link is a restaurant system.
+ */
+export function messageHints(text) {
+  const t = String(text || "");
+  const m = t.match(/\b(?:receipt|order|purchase|shopping|visit|visiting|dining|dined|eating)\b[^\n]*?\bat\s+(.+?)(?::\s|:$|[!.]\s|[!.]?$|\n|\s+https?:)/im);
+  let merchant = "";
+  if (m) {
+    merchant = m[1].replace(/https?:\S+/g, "").split(/\s+[-–—|]\s+/)[0].replace(/[!.:,]+$/, "").trim();
+    if (merchant.length > 60 || merchant.length < 2) merchant = "";
+  }
+  return { merchant, restaurant: RESTAURANT_LINKS.test(t), delivery: deliveryOrder(t).service };
+}
+
+// ── Uber Eats and DoorDash
+
+/**
+ * Finds a delivery app in receipt text. Returns { service, place }: "Uber Eats" or "DoorDash" (or ""),
+ * and the restaurant the order came from, when the receipt says so.
+ */
+export function deliveryOrder(text) {
+  const t = String(text || "");
+  const service = /uber\s*eats|ubereats\.com/i.test(t) ? "Uber Eats" : /door\s*dash|dashpass|dasher/i.test(t) ? "DoorDash" : "";
+  if (!service) return { service: "", place: "" };
+  const m = t.match(/(?:order(?:ed)? from|your order (?:from|with)|receipt for your order from|here'?s your receipt for|thanks for ordering from)[:\s]+([^\n]{2,60})/i);
+  let place = m ? m[1].replace(/[.!,]+$/, "").replace(/\s+(on|at)\s+\w+day.*$/i, "").trim() : "";
+  if (/uber|doordash/i.test(place)) place = "";
+  return { service, place };
+}
+
+// ── Amazon orders (app screenshots, printable invoices and order emails)
+
+const AMZ_MONTHS = "january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec";
+const AMAZON_NOT_ITEM = new RegExp([
+  "^sold by", "^supplied by", "^condition", "^qty", "^quantity", "^share this item", "^track package", "^buy it again",
+  "^cancel items?", "^ask product question", "^write a .*review", "^return", "^get product support", "^view (invoice|your item|order)",
+  "^order (summary|placed|#|number|details|total)", "^item\\(s\\) subtotal", "^shipping", "^free shipping", "^total before tax",
+  "^estimated tax", "^tax", "^grand total", "^payment", "^ship to", "^arriving", "^delivered", "^shipped", "^items ordered",
+  "^price$", "^hide details", "^show details", "^amazon", "^search", "^your orders", "^\\$", "^-\\$", "^\\d+ of:?$",
+].join("|"), "i");
+
+const amzMoney = (s) => {
+  const m = String(s).match(/(-)?\$\s?([\d,]+\.\d{2})/);
+  return m ? Number(m[2].replace(/,/g, "")) * (m[1] ? -1 : 1) : null;
+};
+
+/** Is this an Amazon order (screenshot, invoice or email)? */
+export function isAmazon(text) {
+  const t = String(text || "");
+  return /\bamazon(\.com)?\b/i.test(t) && /order/i.test(t) || /\border\s*#?\s*:?\s*\d{3}-\d{7}-\d{7}\b/i.test(t) ||
+    /\b\d{3}-\d{7}-\d{7}\b/.test(t) && /(grand total|order total|item\(s\) subtotal)/i.test(t);
+}
+
+/**
+ * Reads an Amazon order. Returns { orderNumber, date, subtotal, shipping, tax, total, items: [{ description, quantity, total_price, seller }], wholeFoods }.
+ * Works on the order page in the Amazon app, the printable invoice and order emails.
+ */
+export function parseAmazon(text) {
+  const lines = String(text || "").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const all = lines.join("\n");
+  const find = (re) => { for (const l of lines) { const m = l.match(re); if (m) return m; } return null; };
+  const amountAfter = (re) => {
+    for (let i = 0; i < lines.length; i++) {
+      if (!re.test(lines[i])) continue;
+      const here = amzMoney(lines[i].replace(re, ""));
+      if (here != null) return here;
+      if (i + 1 < lines.length && /^-?\$/.test(lines[i + 1])) return amzMoney(lines[i + 1]);   // label and amount on separate lines
+    }
+    return null;
+  };
+
+  const orderNumber = (all.match(/\b(\d{3}-\d{7}-\d{7})\b/) || [])[1] || "";
+  const placed = find(new RegExp(`(?:order placed|ordered on|order date|placed on)[:\\s]*((?:${AMZ_MONTHS})\\.? \\d{1,2},? \\d{4})`, "i"))
+    || find(new RegExp(`((?:${AMZ_MONTHS})\\.? \\d{1,2},? \\d{4})`, "i"));
+  const date = placed ? new Date(placed[1].replace(/\./, "")) : null;
+
+  const total = amountAfter(/^grand total\s*:?/i) ?? amountAfter(/^(order total|total for this order)\s*:?/i) ?? amountAfter(/^total\s*:?(?!\s*before)/i);
+  const tax = amountAfter(/^(estimated tax to be collected|estimated tax|tax collected|sales tax|tax)\s*:?/i);
+  const subtotal = amountAfter(/^item\(s\) subtotal\s*:?/i);
+  const shipping = (amountAfter(/^shipping (&|and) handling\s*:?/i) || 0) + (amountAfter(/^free shipping\s*:?/i) || 0);
+
+  // Items: a price line, with the product title in the lines just above it (skipping "Sold by", "Qty" and buttons).
+  const items = [];
+  const stop = lines.findIndex((l) => /^(order summary|item\(s\) subtotal|subtotal|payment (method|information))/i.test(l));
+  const end = stop === -1 ? lines.length : stop;
+  for (let i = 0; i < end; i++) {
+    const line = lines[i];
+    const price = /^\$\s?[\d,]+\.\d{2}$/.test(line) ? amzMoney(line) : (line.match(/^(?:price|item price)\s*:?\s*(\$[\d,]+\.\d{2})$/i) ? amzMoney(line) : null);
+    if (price == null || price <= 0) continue;
+    let title = "", seller = "", qty = null;
+    for (let j = i - 1; j >= Math.max(0, i - 6); j--) {
+      const l = lines[j];
+      if (/^\$/.test(l) && j < i - 1) break;                                  // the previous item's price
+      const sold = l.match(/^(?:sold|supplied) by:?\s*(.+?)(\s*\(seller profile\))?$/i);
+      if (sold) { seller ||= sold[1].trim(); continue; }
+      const q = l.match(/^(?:qty|quantity)\s*:?\s*(\d+)/i) || l.match(/^(\d+) of:\s*(.*)$/i);
+      if (q) { qty = Number(q[1]); if (q[2]) { title = q[2]; break; } continue; }
+      if (AMAZON_NOT_ITEM.test(l) || l.length < 6) continue;
+      title = l;
+      // A title broken over two lines: join it with the line above when that one isn't a label.
+      if (j > 0 && !AMAZON_NOT_ITEM.test(lines[j - 1]) && !/\$/.test(lines[j - 1]) && lines[j - 1].length > 25 && !/[.…]$/.test(lines[j - 1])) {
+        title = `${lines[j - 1]} ${l}`;
+      }
+      break;
+    }
+    if (!title) continue;
+    title = title.replace(/\s*(\.\.\.|…)$/, "").trim();
+    if (items.some((x) => x.description === title && x.total_price === price)) continue;
+    items.push({ description: title, quantity: qty, total_price: qty && qty > 1 && !/each/i.test(line) ? price : price, seller });
+  }
+
+  return {
+    orderNumber, date: date && !isNaN(date) ? date : null, subtotal, shipping: shipping || 0, tax, total, items,
+    wholeFoods: /whole foods/i.test(all), fresh: /amazon fresh/i.test(all),
+  };
+}
+
+const FOOD_SIZE = /\b\d+(\.\d+)?\s?(fl\.? ?oz|oz|ounces?|lbs?|pounds?|g|grams?|kg|ml|l|liters?|ct|count)\b/i;
+
+/** Is an Amazon item food (true), household goods (false), or neither (null)? */
+function amazonItemIsFood(description) {
+  const food = matchLength(FOOD_WORDS, description) + (FOOD_SIZE.test(description) ? 6 : 0);
+  const house = matchLength(HOUSE_WORDS, description);
+  if (!food && !house) return null;
+  return food > house;
+}
+
+/** The category for an Amazon order, from what was bought: grocery, houseware or other. */
+export function amazonCategory(items, text = "") {
+  if (/whole foods|amazon fresh/i.test(text)) return "grocery";
+  let food = 0, house = 0;
+  for (const i of items || []) {
+    const f = amazonItemIsFood(i.description);
+    if (f === true) food += Number(i.total_price) || 1;
+    if (f === false) house += Number(i.total_price) || 1;
+  }
+  if (!food && !house) return "other";
+  return food > house ? "grocery" : "houseware";
+}

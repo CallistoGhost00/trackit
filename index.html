@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Track It</title>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Track It">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#f4ecdc" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#17130f" media="(prefers-color-scheme: dark)">
+  <link rel="apple-touch-icon" href="icon-180.png">
+  <link rel="icon" type="image/png" href="icon-180.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <main id="view"><div class="center-fill"><div class="spinner"></div></div></main>
+    <nav id="tabbar" hidden></nav>
+  </div>
+  <div id="sheet" class="sheet" hidden></div>
+  <div id="busy" class="busy" hidden><div class="busy-card"><div class="spinner"></div><p id="busy-text">Reading receipt…</p></div></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <input id="pick-camera" type="file" accept="image/*" capture="environment" hidden>
+  <input id="pick-library" type="file" accept="image/*" hidden>
+  <input id="pick-shots" type="file" accept="image/*" multiple hidden>
+  <input id="pick-file" type="file" accept="application/pdf,image/*" hidden>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
