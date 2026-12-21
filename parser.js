@@ -248,6 +248,33 @@ export function guessCategory(text) {
 
 // ── Grocery items and food types
 
+// Bag fees (carryout bag charges and county bag taxes): their own type in Groceries, Shopping and Restaurants.
+const BAG_WORDS = ["bag fee", "bag fees", "bag tax", "bag charge", "bag levy", "paper bag", "paper bags", "plastic bag", "plastic bags",
+  "carryout bag", "carry out bag", "carry-out bag", "checkout bag", "reusable bag", "disposable bag", "bag deposit", "shopping bag", "bags @"];
+const BAG_LINE = /\b(bag(s)?\s*(fee|tax|charge|levy|deposit)|(paper|plastic|carry[- ]?out|checkout|reusable|disposable|shopping)\s+bags?)\b/i;
+const NOT_A_BAG = /trash|garbage|zip|ziploc|sandwich|freezer|storage|lawn|leaf|chip|tea bag|bagel|bag of/i;
+/** Bag fee lines in receipt text: [{ description, amount }]. */
+export function findBagFees(text) {
+  const lines = String(text || "").split("\n");
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].trim();
+    if (!BAG_LINE.test(l) || NOT_A_BAG.test(l)) continue;
+    let m = l.match(/(-)?\$?\s?(\d{1,3}\.\d{2})\s*-?[A-Z]?\s*$/);
+    if (!m && i + 1 < lines.length) m = lines[i + 1].trim().match(/^(-)?\$?\s?(\d{1,3}\.\d{2})\b/);
+    if (!m) continue;
+    const amount = Number(m[2]) * (m[1] ? -1 : 1);
+    if (amount <= 0 || amount > 5) continue;
+    const description = l.replace(/(-)?\$?\s?\d{1,3}\.\d{2}.*$/, "").trim() || "Bag fee";
+    if (!out.some((b) => b.description === description && b.amount === amount)) out.push({ description, amount });
+  }
+  return out;
+}
+export const isBagFee = (description) => BAG_LINE.test(String(description || "")) && !NOT_A_BAG.test(String(description || ""));
+
+// Things bought at a grocery store that belong somewhere else (Costco): kitchen and home goods.
+export const HOME_GOODS = /\b(tupperware|rubbermaid|pyrex|glasslock|glass ?lock|snapware|oxo|food storage|storage containers?|container set|meal prep|prep containers?|cookware|bakeware|knife set|knife block|cutting board|dinnerware|flatware|mixing bowls?|measuring cups?|cast iron|nonstick|non-stick|skillet|sauce ?pan|stock ?pot|dutch oven|kitchenaid|instant pot|air fryer|blender|toaster|coffee maker|keurig|water bottle|tumbler|hydro ?flask|stanley|yeti|mug set|glassware|wine glasses|bath towels?|bath sheet|hand towels?|bed sheets?|sheet set|pillows?|comforter|duvet|blanket|throw|hangers|storage bin|lamp|shower curtain|bath mat|rug|picture frame)\b/i;
+
 // Beer, wine and liquor: a food type in Groceries, with its own split.
 export const ALCOHOL_TYPES = {
   beer: { title: "Beer", color: "#c99a00" },
@@ -282,6 +309,7 @@ export const FOOD_GROUPS = {
   snacks: { title: "Snacks & Sweets", color: "#c4728a" },
   drinks: { title: "Drinks", color: "#cf7d45" },
   alcohol: { title: "Beer, Wine & Liquor", color: "#7a2e4a" },
+  bags: { title: "Bag Fees", color: "#a3a18a" },
   deli: { title: "Deli & Prepared", color: "#8d6e5a" },
   household: { title: "Household & Personal", color: "#7d86b0" },
   other: { title: "Other Food", color: "#9b9085" },
@@ -312,7 +340,8 @@ const FOOD_WORDS = {
   household: ["paper towel", "toilet", "tissue", "detergent", "soap", "shampoo", "conditioner", "toothpaste", "trash bag",
     "garbage bag", "foil", "plastic wrap", "napkin", "cleaner", "dish", "diaper", "wipes", "batteries", "bleach", "lotion",
     "deodorant", "razor", "sponge", "ziploc", "zip bag", "pet food", "dog food", "cat food", "litter", "vitamin", "medicine",
-    "bag fee", "bottle deposit"],
+    "bottle deposit"],
+  bags: BAG_WORDS,
 };
 
 export function classifyFood(description) {
@@ -406,11 +435,13 @@ export const CLOTHING_TYPES = {
   skincare: { title: "Skin Care", color: "#e09a7a" },
   haircare: { title: "Hair Care & Grooming", color: "#7a9e9a" },
   fragrance: { title: "Fragrance", color: "#a57fc0" },
+  bags: { title: "Bag Fees", color: "#a3a18a" },
   other: { title: "Other Shopping", color: "#9b9085" },
 };
 export const SHOPPING_TYPES = CLOTHING_TYPES;
 
 const CLOTHING_WORDS = {
+  bags: BAG_WORDS,
   tops: ["shirt", "t-shirt", "tshirt", "tee", "tees", "polo", "blouse", "tank", "cami", "henley", "button down", "button-down",
     "oxford", "tunic", "bodysuit", "crew neck", "crewneck", "v-neck", "turtleneck", "ss tee", "ls tee", "jersey"],
   bottoms: ["pant", "pants", "jean", "jeans", "denim", "chino", "chinos", "khaki", "trouser", "trousers", "shorts", "chubbies", "lined short",

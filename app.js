@@ -2,7 +2,7 @@ import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { CONFIG } from "./config.js";
 import { CURRENCIES, isSupported, symbolFor, formatIn, detectCurrency, rateToUSD } from "./currency.js";
 import { HOME_KINDS, HOME_KEYS, homeTotals, isPepco, isRentStatement, parsePepco, parseRentStatement } from "./home.js";
-import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName, mostlyShopping, travelKind, LIQUOR_STORE, alcoholKind, ALCOHOL_TYPES, rideService, parseRide, scrubRideAddresses, carKind, CAR_TYPES } from "./parser.js";
+import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName, mostlyShopping, travelKind, LIQUOR_STORE, alcoholKind, ALCOHOL_TYPES, findBagFees, isBagFee, HOME_GOODS, classifyClothing, classifyHouseware, classifyFood, rideService, parseRide, scrubRideAddresses, carKind, CAR_TYPES } from "./parser.js";
 import { clean, riskyDocument } from "./privacy.js";
 import { readReturn, findPurchase, confidentMatch, matchItems, sameStore } from "./returns.js";
 
@@ -142,9 +142,47 @@ function categoryOf(r) {
   return CATEGORIES[r.category] ? r.category : "other";
 }
 function typeInfo(category, key) {
-  const types = typesFor(category) || FOOD_GROUPS;
-  return types[key] || types.other;
+  const t = splitType(key, category);
+  const types = typesFor(t.cat) || FOOD_GROUPS;
+  return types[t.type] || (t.type === "bags" ? FOOD_GROUPS.bags : types.other);
 }
+
+// ── Items that belong to another category than their receipt
+// (a sweater or Tupperware on a Costco grocery receipt). Their type is saved as "shopping:sweaters" or
+// "houseware:kitchen", and their price counts toward that category instead of the receipt's.
+const MOVABLE = ["grocery", "shopping", "houseware", "pharmacy"];
+function splitType(type, receiptCat) {
+  const m = /^([a-z]+):(.+)$/.exec(type || "");
+  if (m && MOVABLE.includes(m[1])) return { cat: m[1], type: m[2] };
+  return { cat: receiptCat, type: type || "other" };
+}
+let splitMemo = { items: null, receipts: null, map: new Map(), byReceipt: new Map() };
+function splitIndex() {
+  if (splitMemo.items === state.items && splitMemo.receipts === state.receipts) return splitMemo;
+  const byReceipt = new Map();
+  for (const i of state.items) { if (!byReceipt.has(i.receipt_id)) byReceipt.set(i.receipt_id, []); byReceipt.get(i.receipt_id).push(i); }
+  const map = new Map();
+  for (const r of state.receipts) {
+    const own = categoryOf(r);
+    const moved = {};
+    for (const i of byReceipt.get(r.id) || []) {
+      const t = splitType(i.item_type, own);
+      if (t.cat !== own) moved[t.cat] = (moved[t.cat] || 0) + (Number(i.total_price) || 0);
+    }
+    if (Object.keys(moved).length) {
+      const rest = Number(r.total || 0) - Object.values(moved).reduce((a, b) => a + b, 0);
+      map.set(r.id, { [own]: Math.round(rest * 100) / 100, ...moved });
+    }
+  }
+  splitMemo = { items: state.items, receipts: state.receipts, map, byReceipt };
+  return splitMemo;
+}
+/** How a receipt's total divides between categories: { grocery: 80.12, shopping: 19.99 }. */
+function receiptParts(r) { return splitIndex().map.get(r.id) || { [categoryOf(r)]: Number(r.total || 0) }; }
+/** The part of a receipt that counts toward one category. */
+function amountIn(r, category) { return receiptParts(r)[category] || 0; }
+/** The item's category, and its type within that category. */
+function itemPlace(i, r) { return splitType(i.item_type, r ? categoryOf(r) : "grocery"); }
 function vendorKey(r) { return storeName(r).toLowerCase().replace(/\s+/g, " ").trim(); }
 function whoAmI() { return prefs.name || state.session?.user?.email?.split("@")[0] || ""; }
 
@@ -641,9 +679,10 @@ function monthStats(month) {
   const spent = inMonth.reduce((s, r) => s + Number(r.total || 0), 0);
   const byCat = {}, countCat = {};
   for (const r of inMonth) {
-    const c = categoryOf(r);
-    byCat[c] = (byCat[c] || 0) + Number(r.total || 0);
-    if (!isReturnRow(r)) countCat[c] = (countCat[c] || 0) + 1;
+    for (const [c, v] of Object.entries(receiptParts(r))) {
+      byCat[c] = (byCat[c] || 0) + v;
+      if (!isReturnRow(r)) countCat[c] = (countCat[c] || 0) + 1;
+    }
   }
   const limits = Object.fromEntries(CATEGORY_KEYS.map((c) => [c, Number(state.budgets[c]) || 0]));
   const budget = Object.values(limits).reduce((a, b) => a + b, 0);
@@ -662,7 +701,7 @@ function monthStats(month) {
   for (let k = 5; k >= 0; k--) {
     const m = addMonths(month, -k);
     const rs = state.receipts.filter((r) => sameMonth(fromDay(r.date), m));
-    const parts = Object.fromEntries(CATEGORY_KEYS.map((c) => [c, rs.filter((r) => categoryOf(r) === c).reduce((s, r) => s + Number(r.total || 0), 0)]));
+    const parts = Object.fromEntries(CATEGORY_KEYS.map((c) => [c, rs.reduce((s, r) => s + amountIn(r, c), 0)]));
     trend.push({ month: m, parts });
   }
   const tally = (keyFn) => {
@@ -1052,16 +1091,18 @@ function itemStats(category, period) {
   const year = now.getFullYear();
   const types = typesFor(category);
   const typeKeys = Object.keys(types);
-  const all = state.receipts.filter((r) => categoryOf(r) === category);
-  const sum = (list) => list.reduce((s, r) => s + Number(r.total || 0), 0);
+  // Receipts in this category, plus other receipts with items moved here (a sweater on a Costco receipt).
+  const all = state.receipts.filter((r) => categoryOf(r) === category || Math.abs(amountIn(r, category)) >= 0.005);
+  const sum = (list) => list.reduce((s, r) => s + amountIn(r, category), 0);
   const thisMonth = all.filter((r) => sameMonth(fromDay(r.date), now));
   const ytd = all.filter((r) => fromDay(r.date).getFullYear() === year);
   const { from } = periodRange(period);
   const receipts = all.filter((r) => fromDay(r.date) >= from);
   const byId = new Map(all.map((r) => [r.id, r]));
-  const items = state.items.filter((i) => byId.has(i.receipt_id) && fromDay(byId.get(i.receipt_id).date) >= from);
+  const here = (i) => byId.has(i.receipt_id) && itemPlace(i, byId.get(i.receipt_id)).cat === category;
+  const items = state.items.filter((i) => here(i) && fromDay(byId.get(i.receipt_id).date) >= from);
   const withItems = new Set(items.map((i) => i.receipt_id)).size;
-  const typeOf = (i) => (types[i.item_type] ? i.item_type : "other");
+  const typeOf = (i) => { const t = itemPlace(i, byId.get(i.receipt_id)).type; return types[t] ? t : "other"; };
 
   const byType = {};
   for (const i of items) byType[typeOf(i)] = (byType[typeOf(i)] || 0) + Number(i.total_price || 0);
@@ -1072,7 +1113,7 @@ function itemStats(category, period) {
   for (const r of receipts) {
     const key = vendorKey(r);
     const v = vendorMap.get(key) || { name: storeName(r), total: 0, visits: 0, last: r.date };
-    v.total += Number(r.total || 0); if (!isReturnRow(r)) v.visits += 1; if (r.date > v.last) v.last = r.date;
+    v.total += amountIn(r, category); if (!isReturnRow(r)) v.visits += 1; if (r.date > v.last) v.last = r.date;
     vendorMap.set(key, v);
   }
   const vendors = [...vendorMap.values()].sort((a, b) => b.total - a.total);
@@ -1089,7 +1130,7 @@ function itemStats(category, period) {
   const topItems = [...itemMap.values()].sort((a, b) => b.total - a.total).slice(0, 10);
 
   const recent = items
-    .map((i) => ({ ...i, receipt: byId.get(i.receipt_id) }))
+    .map((i) => ({ ...i, receipt: byId.get(i.receipt_id), item_type: typeOf(i) }))
     .sort((a, b) => byNewest(a.receipt, b.receipt))
     .slice(0, 25);
 
@@ -1099,7 +1140,7 @@ function itemStats(category, period) {
     const parts = Object.fromEntries(typeKeys.map((g) => [g, 0]));
     for (const i of state.items) {
       const r = byId.get(i.receipt_id);
-      if (r && sameMonth(fromDay(r.date), m)) parts[typeOf(i)] += Number(i.total_price || 0);
+      if (r && here(i) && sameMonth(fromDay(r.date), m)) parts[typeOf(i)] += Number(i.total_price || 0);
     }
     trend.push({ month: m, parts });
   }
@@ -1439,7 +1480,12 @@ function renderRestaurantInsights() {
       <span class="num"><b>${money(t)}</b> <span class="muted small">${Math.round(pct)}%</span></span></div>
       <div class="bar thin"><i style="width:${pct}%;background:${EAT_COLORS[c]}"></i></div>
       <div class="small muted">${n} ${n === 1 ? "meal" : "meals"}${n ? ` · avg ${money(t / n)}` : ""}</div></div>`;
-  }).join("")}</div>`;
+  }).join("")}${(() => {
+    const ids = new Set(inPeriod.map((r) => r.id));
+    const bags = state.items.filter((i) => ids.has(i.receipt_id) && i.item_type === "bags");
+    const t = bags.reduce((a, i) => a + (Number(i.total_price) || 0), 0);
+    return bags.length ? `<div class="row util-head"><span class="cat-name" style="color:${FOOD_GROUPS.bags.color}">${icon("bag")}Bag fees</span><span class="num"><b>${money(t)}</b> <span class="muted small">${bags.length} ${bags.length === 1 ? "time" : "times"}</span></span></div>` : "";
+  })()}</div>`;
 
   // Last 6 months
   const trend = [];
@@ -2072,10 +2118,21 @@ async function fetchRateForEditor() {
 
 function itemsEditor(d) {
   const types = typesFor(d.category);
-  if (!types && !d.keepItems) return "";
-  const items = (d.items || []).filter((it) => !it.removed);
+  const bagsOnly = !types && !d.keepItems;
+  if (bagsOnly && !(d.items || []).some((it) => !it.removed && it.item_type === "bags")) return "";
+  const items = (d.items || []).filter((it) => !it.removed && (!bagsOnly || it.item_type === "bags"));
   const isGrocery = d.category === "grocery";
-  const options = (sel) => Object.keys(types).map((k) => `<option value="${k}" ${sel === k ? "selected" : ""}>${types[k].title}</option>`).join("");
+  const others = MOVABLE.includes(d.category) ? MOVABLE.filter((c) => c !== d.category) : [];
+  const options = (sel) => Object.keys(types).map((k) => `<option value="${k}" ${sel === k ? "selected" : ""}>${types[k].title}</option>`).join("")
+    + others.map((c) => { const t = typesFor(c); return `<optgroup label="Counts in ${esc(CATEGORIES[c].title)}">${Object.keys(t).filter((k) => k !== "bags").map((k) =>
+      `<option value="${c}:${k}" ${sel === `${c}:${k}` ? "selected" : ""}>${esc(CATEGORIES[c].title)} · ${t[k].title}</option>`).join("")}</optgroup>`; }).join("");
+  if (bagsOnly) {
+    return `<div class="section-title">Bag fees</div><div class="form" id="f-items">${(d.items || []).map((it, i) => it.removed || it.item_type !== "bags" ? "" : `<div class="item-edit" data-row="${i}">
+      <div class="grow"><div class="item-name">${esc(it.description)}</div><div class="small muted">Bag fee</div></div>
+      <span class="num">${formatIn(it.total_price, d.currency || "USD")}</span>
+      <button type="button" class="item-x" data-action="remove-item" data-idx="${i}" aria-label="Remove bag fee">${icon("x")}</button></div>`).join("")}</div>
+      <p class="footnote">Bag fees show up in Insights under Restaurants &amp; Delivery.</p>`;
+  }
   const itemsTotal = items.reduce((s, it) => s + Number(it.total_price || 0), 0);
   return `<div class="section-title">Items (${items.length})</div>
     <div class="form" id="f-items">${(d.items || []).map((it, i) => it.removed ? "" : `<div class="item-edit" data-row="${i}">
@@ -2090,7 +2147,7 @@ function itemsEditor(d) {
         <span class="prefix">${esc(symbolFor(d.currency || "USD"))}</span><input id="f-new-price" inputmode="decimal" placeholder="0.00">
         <button type="button" class="link" data-action="add-item">Add</button></div>
     </div>
-    <p class="footnote">${items.length ? `Items add up to ${formatIn(itemsTotal, d.currency || "USD")}. ` : ""}${types ? `${isGrocery ? "Food types" : "Types"} are guessed from the item names. Change any that look wrong, or remove lines that aren't items.` : "Remove any lines that aren't items."}</p>`;
+    <p class="footnote">${items.length ? `Items add up to ${formatIn(itemsTotal, d.currency || "USD")}. ` : ""}${types ? `${isGrocery ? "Food types" : "Types"} are guessed from the item names. Change any that look wrong, or remove lines that aren't items.` : "Remove any lines that aren't items."}${others.length ? ` To count an item somewhere else (a sweater bought at Costco goes in Shopping), pick it under <b>Counts in…</b> in its list.` : ""}</p>`;
 }
 
 function refreshItemsEditor() {
@@ -2154,10 +2211,11 @@ function detailItems(receiptId) {
   for (const x of state.items) if (x.return_of_item) back.set(x.return_of_item, x);
   return `<div class="section-title">Items (${items.length})</div><div class="card">${items.map((i) => {
     const f = typeInfo(category, i.item_type);
+    const moved = splitType(i.item_type, category).cat !== category ? splitType(i.item_type, category).cat : "";
     const ret = back.get(i.id);
     const retDate = ret && state.receipts.find((x) => x.id === ret.receipt_id)?.date;
     return `<div class="row ${ret ? "returned" : ""}" style="padding:5px 0"><span><i class="swatch" style="background:${f.color}"></i><span class="desc">${esc(i.description)}</span>
-      <span class="muted small">· ${f.title}</span>${ret ? ` <span class="ret-tag">${icon("undo")} Returned${retDate ? ` ${fmtShort(fromDay(retDate))}` : ""}</span>` : ""}</span><span class="num">${money(i.total_price)}</span></div>`;
+      <span class="muted small">· ${f.title}${moved ? ` · counts in ${esc(CATEGORIES[moved].title)}` : ""}</span>${ret ? ` <span class="ret-tag">${icon("undo")} Returned${retDate ? ` ${fmtShort(fromDay(retDate))}` : ""}</span>` : ""}</span><span class="num">${money(i.total_price)}</span></div>`;
   }).join("")}</div>`;
 }
 
@@ -2883,18 +2941,17 @@ async function saveDraft() {
   const bucket = sb.storage.from(CONFIG.imageBucket);
   showBusy("Saving…");
   try {
-    const keptItems = ITEMIZED.has(row.category) || d.keepItems
-      ? (d.items || []).filter((i) => !i.removed).map((i) => {
+    const keepAll = ITEMIZED.has(row.category) || d.keepItems;
+    const keptItems = (d.items || []).filter((i) => !i.removed && (keepAll || i.item_type === "bags")).map((i) => {
           const original = sign * Math.abs(Number(i.total_price) || 0) * (d.isReturn ? 1 : Math.sign(Number(i.total_price) || 1));
           const out = {
             id: i.id || crypto.randomUUID(), receipt_id: id, description: clean(i.description), quantity: i.quantity ?? null,
             original_price: currency === "USD" ? null : original, total_price: usd(original),
-            item_type: i.item_type || classifyItem(i.description, row.category),
+            item_type: (() => { const t = splitType(i.item_type, row.category); return !i.item_type ? classifyItem(i.description, row.category) : t.cat === row.category ? t.type : i.item_type; })(),
           };
           if (state.returnsReady) out.return_of_item = d.isReturn ? i.return_of_item || null : null;
           return out;
-        })
-      : [];
+        });
 
     if (d.existing) {
       // Keep the photo's file name in step with the store, date and amount.
@@ -3062,6 +3119,10 @@ document.addEventListener("click", (event) => {
       const types = typesFor(draft.category);
       if (types) {
         for (const it of draft.items || []) {
+          const t = splitType(it.item_type, draft.category);
+          if (t.cat !== draft.category && MOVABLE.includes(draft.category)) continue;   // still moved to another category
+          if (t.cat === draft.category && t.type !== it.item_type) { it.item_type = t.type; continue; }
+          if (it.item_type === "bags") continue;
           if (!types[it.item_type] || it.item_type === "other") it.item_type = classifyItem(it.description, draft.category);
         }
       }
@@ -3319,7 +3380,30 @@ function finishReading(d, text, rawTotal) {
     if (!live.length && d.total > 0) d.items = [{ description: d.merchant || "Travel", quantity: null, total_price: Number(d.total), item_type: kind }];
     else for (const it of live) if (!it.item_type || it.item_type === "other") it.item_type = kind;
   }
+  sortBagsAndMovedItems(d, text);
   applyReturn(d, text, rawTotal);
+}
+
+/** Bag fees get their own type, and on grocery receipts clothes and home goods count where they belong. */
+function sortBagsAndMovedItems(d, text) {
+  if (["grocery", "shopping", "restaurant", "delivery"].includes(d.category)) {
+    const live = (d.items || []).filter((i) => !i.removed);
+    for (const it of live) if (isBagFee(it.description)) it.item_type = "bags";
+    for (const b of findBagFees(text)) {
+      const have = (d.items || []).some((it) => !it.removed && it.item_type === "bags" && Math.abs(Number(it.total_price) - b.amount) < 0.01);
+      if (!have) d.items = [...(d.items || []), { description: b.description, quantity: null, total_price: b.amount, item_type: "bags" }];
+    }
+  }
+  if (d.category === "grocery") {
+    for (const it of (d.items || []).filter((i) => !i.removed)) {
+      if (["bags", "alcohol"].includes(it.item_type) || String(it.item_type || "").includes(":")) continue;
+      const name = it.description || "";
+      if (HOME_GOODS.test(name)) { const h = classifyHouseware(name); it.item_type = `houseware:${h === "other" ? "kitchen" : h}`; continue; }
+      if (classifyFood(name) !== "other") continue;
+      const c = classifyClothing(name);
+      if (c !== "other" && c !== "bags") it.item_type = `shopping:${c}`;
+    }
+  }
 }
 
 function applyReturn(d, text, rawTotal) {
