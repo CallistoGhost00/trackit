@@ -1,7 +1,7 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
 import { CONFIG } from "./config.js";
 import { CURRENCIES, isSupported, symbolFor, formatIn, detectCurrency, rateToUSD } from "./currency.js";
-import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory } from "./parser.js";
+import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName } from "./parser.js";
 
 // ─────────────────────────────────────────────────────────────
 // Setup
@@ -1598,6 +1598,7 @@ function applyAzure(d, a) {
   }));
   applyDelivery(d, `${text}\n${a.merchant || ""}`, a.merchant);
   applyAmazon(d, text);
+  applyWegmans(d, text);
   return true;
 }
 
@@ -1614,6 +1615,40 @@ function applyText(d, lines) {
   d.items = parseItems(lines).map((i) => ({ ...i, description: tidyName(i.description), item_type: classifyItem(i.description, p.category) }));
   applyDelivery(d, d.rawText, p.merchant);
   applyAmazon(d, d.rawText);
+  applyWegmans(d, d.rawText);
+}
+
+/**
+ * Wegmans receipts: the total is "BALANCE" (the "TOTAL" at the bottom is the savings), Shoppers Club
+ * discounts come off the item above them, coupons are their own lines, and short names are spelled out.
+ */
+function applyWegmans(d, text) {
+  if (!/wegmans/i.test(text || "")) return;
+  const w = parseWegmans(text);
+  d.merchant = "Wegmans";
+  d.category = "grocery";
+  if (w.total != null && w.total > 0) d.total = w.total;
+  if (w.tax != null) d.tax = w.tax;
+  if (w.date && !isNaN(w.date)) d.date = toDay(w.date);
+  if (w.checks) {
+    d.items = w.items.map((i) => ({
+      description: i.description, quantity: i.quantity, total_price: i.total_price,
+      item_type: classifyItem(i.coupon ? i.description.replace(/^Coupon:\s*/, "") : i.description, "grocery"),
+    }));
+    d.note = "Read as a Wegmans receipt. Every line adds up to the balance.";
+  } else {
+    // Couldn't line every price up: keep the reader's items, minus summary lines, with full names.
+    d.items = (d.items || [])
+      .filter((i) => !/savings|^total$|balance|^tax$|change|credit card/i.test(i.description || ""))
+      .map((i) => ({ ...i, description: expandGroceryName(i.description), item_type: classifyItem(expandGroceryName(i.description), "grocery") }));
+    d.note = "Read as a Wegmans receipt. The total is right; give the items a quick check.";
+  }
+  const club = w.items.reduce((s, i) => s + (i.discount || 0), 0);
+  const coupons = -w.items.filter((i) => i.coupon).reduce((s, i) => s + i.total_price, 0);
+  if ((club > 0 || coupons > 0) && !d.notes) {
+    d.notes = `Saved ${money(club + coupons)}` + [club > 0 ? `Shoppers Club ${money(club)}` : "", coupons > 0 ? `coupons ${money(coupons)}` : ""]
+      .filter(Boolean).map((t, i) => (i ? ", " : " (") + t).join("") + ")";
+  }
 }
 
 /**
@@ -1674,7 +1709,7 @@ async function readFile(d, blob, isImage) {
   if (prefs.useAzure) {
     try {
       if (applyAzure(d, await readWithAzure(blob))) {
-        d.note = d.total > 0 ? "Read by Azure's receipt reader. Give it a quick check."
+        d.note = d.note || d.total > 0 ? (d.note || "Read by Azure's receipt reader. Give it a quick check.")
           : "No total in this picture. If the receipt continues, add the rest with Take another or From Photos above.";
         return true;
       }

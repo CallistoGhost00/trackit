@@ -194,11 +194,11 @@ const FOOD_WORDS = {
   meat: ["chicken", "chkn", "chix", "beef", "steak", "pork", "bacon", "sausage", "turkey", "ham", "ground", "grnd", "salmon",
     "shrimp", "fish", "tuna", "cod", "tilapia", "lamb", "meat", "wings", "brst", "breast", "thigh", "ribs", "brisket", "hot dog",
     "meatball", "crab", "lobster", "scallop", "seafood", "veal", "drumstick", "tenderloin", "sirloin", "ribeye"],
-  dairy: ["chocolate milk", "milk", "mlk", "whl", "skim", "2%", "1%", "oat milk", "almond milk", "sour cream", "cream cheese", "cheese", "chs", "chdr", "cheddar", "mozz", "parm", "yogurt", "yogrt", "ygrt", "butter", "cream", "egg",
+  dairy: ["pepper jack", "chocolate milk", "milk", "mlk", "whl", "skim", "2%", "1%", "oat milk", "almond milk", "sour cream", "cream cheese", "cheese", "chs", "chdr", "cheddar", "mozz", "parm", "yogurt", "yogrt", "ygrt", "butter", "cream", "egg",
     "half & half", "creamer", "cottage", "kefir", "dairy", "brie", "feta"],
   bakery: ["bread", "bagel", "bun", "rolls", "tortilla", "muffin", "croissant", "cake", "donut", "baguette", "pita", "bakery",
     "brioche", "english muffin", "pie", "cupcake", "loaf", "naan"],
-  pantry: ["rice", "pasta", "spaghetti", "penne", "sauce", "cereal", "flour", "sugar", "oil", "olive oil", "beans", "soup",
+  pantry: ["bbq", "barbecue", "rice", "pasta", "spaghetti", "penne", "sauce", "cereal", "flour", "sugar", "oil", "olive oil", "beans", "soup",
     "canned", "peanut butter", "jam", "jelly", "spice", "salt", "oats", "oatmeal", "honey", "syrup", "ketchup", "mayo",
     "mustard", "dressing", "broth", "stock", "noodle", "quinoa", "vinegar", "salsa", "seasoning", "baking", "vanilla", "lentil"],
   frozen: ["frozen", "frz", "frzn", "ice cream", "popsicle", "waffles", "frozen pizza", "gelato", "sorbet", "tater tots"],
@@ -474,4 +474,118 @@ export function amazonCategory(items, text = "") {
   }
   if (!food && !house) return "other";
   return food > house ? "grocery" : "houseware";
+}
+
+// ── Wegmans (and similar grocery receipts)
+//
+// Wegmans receipts call the total "BALANCE"; the only "TOTAL" is the savings summary at the bottom.
+// Shoppers Club discounts ("SC 23389 ... 0.99-F") belong to the item just above them, digital
+// coupons sit under "COUPONS", and every price ends in a tax flag (F = food). Item names are short:
+// WB = Wegmans brand, WBO = Wegmans Organic, BNLS = boneless, CKN = chicken, and so on.
+
+const WEG_WORDS = [
+  [/^WEG(?!MANS)(?=[A-Z])/, "Wegmans "], [/^WBO\b/, "Wegmans Organic"], [/^WB\b/, "Wegmans"], [/^KH\b/, "Wegmans"],
+  [/\bORG\b/, "Organic"], [/\bBNLS\b/, "Boneless"], [/\bSKNLS\b/, "Skinless"], [/\bCHCKN\b|\bCKN\b|\bCHKN\b|\bCHIX\b/, "Chicken"],
+  [/\bCHS\b/, "Cheese"], [/\bMLK\b/, "Milk"], [/\bOTB\b/, "Off the Bone"], [/\bFP\b/, "Family Pack"],
+  [/\bP&O\b/, "Peppers & Onions"], [/\bBRST\b/, "Breast"], [/\bGRND\b/, "Ground"], [/\bSAU\b|\bSCE\b/, "Sauce"],
+  [/\bVEG\b/, "Vegetable"], [/\bBNCH\b/, "Bunch"], [/\bYGRT\b|\bYOGRT\b/, "Yogurt"], [/\bHI-PRO\b/, "Hi-Protein"],
+  [/\bPKG\b/, "Package"], [/\bLG\b/, "Large"], [/\bSM\b/, "Small"], [/^GL\b/, ""],
+];
+
+/** Turns "WB CHCKN WING FP" into "Wegmans Chicken Wing Family Pack". */
+export function expandGroceryName(name) {
+  let s = String(name || "").trim().toUpperCase();
+  for (const [re, word] of WEG_WORDS) s = s.replace(re, word.toUpperCase());
+  return s.replace(/\s+/g, " ").toLowerCase().replace(/\b\p{L}/gu, (c) => c.toUpperCase()).replace(/\bOf\b|\bThe\b/g, (w) => w.toLowerCase()).replace(/\bBbq\b/g, "BBQ").trim();
+}
+
+const PRICE_ONLY = /^\$?(\d{1,4}\.\d{2})\s*(-)?\s*[A-Z]{0,2}$/;            // "3.99 F", "0.99-F", "11.25"
+const PRICE_END = /^(.*?\S)\s+\$?(\d{1,4}\.\d{2})\s*(-)?\s*[A-Z]{0,2}$/;    // "WB MEMPHIS BBQ 2.99 F"
+const QTY_LINE = /^(\d+(?:\.\d+)?)\s*(?:lb|lbs|kg|oz)?\s*@\s*\$?(\d+\.\d{2})/i;   // "2 @ 1.99", "1.42 lb @ 5.99 /lb"
+const NOT_ITEM = /^(-+|\*+)$|^(sc|wc|mc)$|coupons?$|^op#|^\d{1,2}\/\d{1,2}\/\d{2,4}|phone|\(\d{3}\)|rockville|pike|^tax\b/i;
+const END_OF_ITEMS = /^\**\s*(balance|tax|subtotal|sub total|total due|amount due)\b|savings summary|credit card|debit|american express|visa|mastercard/i;
+
+function amountNear(lines, re) {
+  for (let i = 0; i < lines.length; i++) {
+    if (!re.test(lines[i])) continue;
+    const here = lines[i].match(/(\d{1,5}\.\d{2})/);
+    if (here) return Number(here[1]);
+    const next = (lines[i + 1] || "").match(/^\$?\s*(\d{1,5}\.\d{2})/);
+    if (next) return Number(next[1]);
+  }
+  return null;
+}
+
+/**
+ * Reads a Wegmans-style receipt from its text. Returns { total, tax, date, items: [{ description, total_price, quantity, discount }], checks }
+ * where checks is true when the items (after discounts and coupons) plus tax add up to the total.
+ */
+export function parseWegmans(text) {
+  const lines = String(text || "").split("\n").map((l) => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const summary = lines.findIndex((l) => /savings summary/i.test(l));
+  const body = summary === -1 ? lines : lines.slice(0, summary);           // never read the savings "TOTAL"
+
+  const total = amountNear(body, /^\**\s*balance\b/i) ?? amountNear(body, /^(credit card|debit card|debit|ebt|cash)\b/i) ??
+    amountNear(body, /^\**\s*total\b/i);
+  const tax = amountNear(body, /^tax\b/i) ?? 0;
+  const dm = body.join("\n").match(/\b(\d{1,2})\/(\d{1,2})\/(\d{2,4})\b/);
+  const date = dm ? new Date(Number(dm[3].length === 2 ? `20${dm[3]}` : dm[3]), Number(dm[1]) - 1, Number(dm[2])) : null;
+
+  // The item area: after the store header (first date / OP# line), before the balance.
+  let start = body.findIndex((l) => /\bop#|\b\d{1,2}\/\d{1,2}\/\d{2}\b/i.test(l));
+  start = start === -1 ? 0 : start + 1;
+  let end = body.findIndex((l, i) => i >= start && END_OF_ITEMS.test(l));
+  if (end === -1) end = body.length;
+
+  // Reading order varies: a name and its price can be on one line, or on separate lines
+  // (even all names first, then all prices). Names and prices are paired up in order.
+  const entries = [];
+  const names = [], prices = [];
+  let inCoupons = false, pendingQty = null;
+  const flush = () => {
+    while (names.length && prices.length) {
+      const n = names.shift(), p = prices.shift();
+      entries.push({ name: n.name, coupon: n.coupon, qty: n.qty, amount: p.amount, negative: p.negative });
+    }
+  };
+  for (const line of body.slice(start, end)) {
+    if (/^-*\s*coupons\s*-*$/i.test(line)) { flush(); inCoupons = true; continue; }
+    const q = line.match(QTY_LINE);
+    if (q) { pendingQty = Number(q[1]); continue; }
+    const po = line.match(PRICE_ONLY);
+    if (po) { prices.push({ amount: Number(po[1]), negative: !!po[2] }); flush(); continue; }
+    const pe = line.match(PRICE_END);
+    if (pe && !NOT_ITEM.test(pe[1])) {
+      flush();
+      entries.push({ name: pe[1], coupon: inCoupons, qty: pendingQty, amount: Number(pe[2]), negative: !!pe[3] });
+      pendingQty = null;
+      continue;
+    }
+    if (NOT_ITEM.test(line) || line.length < 3) continue;
+    names.push({ name: line, coupon: inCoupons, qty: pendingQty });
+    pendingQty = null;
+    flush();
+  }
+  flush();
+
+  // Discounts go onto the item above them; coupons stay as their own (negative) lines.
+  const items = [];
+  for (const e of entries) {
+    const name = e.name.replace(/^(SC|WC|MC)\s+(\d{3,7}\s+)?/i, "").trim();
+    const isShoppersClub = /^SC\b/i.test(e.name) || (e.negative && !e.coupon && /^\d{3,7}\s/.test(name));
+    if (e.negative && !e.coupon && items.length && (isShoppersClub || /^\d{3,7}\b/.test(e.name))) {
+      const prev = items[items.length - 1];
+      prev.total_price = Math.round((prev.total_price - e.amount) * 100) / 100;
+      prev.discount = Math.round(((prev.discount || 0) + e.amount) * 100) / 100;
+      continue;
+    }
+    if (e.negative || e.coupon) {
+      items.push({ description: `Coupon: ${expandGroceryName(name.replace(/^DIG\s+CPN\s+/i, ""))}`, total_price: -e.amount, quantity: null, coupon: true });
+      continue;
+    }
+    items.push({ description: expandGroceryName(name), total_price: e.amount, quantity: e.qty ?? null });
+  }
+  const sum = items.reduce((s, i) => s + i.total_price, 0) + (tax || 0);
+  const checks = total != null && items.length > 0 && Math.abs(sum - total) < 0.015;
+  return { total, tax, date, items, checks };
 }
