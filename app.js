@@ -14,8 +14,8 @@ const BASE_LIST_COLUMNS = "id,merchant,date,total,tax,category,notes,image_path,
 const BASE_ITEM_COLUMNS = "id,receipt_id,description,quantity,total_price,original_price,item_type";
 // Columns added by later setup files: returns.sql and trips.sql. If one hasn't been run yet, the app
 // carries on without that feature instead of failing.
-const EXTRA = { returns: { list: ["is_return", "return_of"], items: ["return_of_item"] }, trips: { list: ["trip_id", "trip_kind"], items: [] }, cars: { list: ["car"], items: [] } };
-const have = { returns: true, trips: true, cars: true };
+const EXTRA = { returns: { list: ["is_return", "return_of"], items: ["return_of_item"] }, trips: { list: ["trip_id", "trip_kind"], items: [] }, cars: { list: ["car"], items: [] }, waste: { list: [], items: ["wasted", "wasted_at", "wasted_by"] } };
+const have = { returns: true, trips: true, cars: true, waste: true };
 let LIST_COLUMNS = "", ITEM_COLUMNS = "";
 function setColumns() {
   LIST_COLUMNS = [BASE_LIST_COLUMNS, ...Object.keys(EXTRA).filter((k) => have[k]).flatMap((k) => EXTRA[k].list)].join(",");
@@ -187,6 +187,7 @@ function vendorKey(r) { return storeName(r).toLowerCase().replace(/\s+/g, " ").t
 function whoAmI() { return prefs.name || state.session?.user?.email?.split("@")[0] || ""; }
 
 const ICONS = {
+  trash: '<path d="M4 7h16"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M6 7l1 13h10l1-13"/><path d="M9 7V4h6v3"/>',
   cart: '<circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/>',
   food: '<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>',
   bag: '<path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/>',
@@ -302,7 +303,7 @@ async function refreshAll() {
       catch (error) {
         const msg = error.message || "";
         const missing = Object.keys(EXTRA).find((k) => have[k] && [...EXTRA[k].list, ...EXTRA[k].items].some((c) => msg.includes(c)));
-        if (!missing || attempt > 2) throw error;
+        if (!missing || attempt > 6) throw error;
         have[missing] = false;    // that setup file hasn't been run yet
         setColumns();
       }
@@ -1769,6 +1770,7 @@ function renderItemInsights(category) {
     ${g.withItems < g.receipts.length ? "Receipts without items aren't in this breakdown. Open one and tap Edit to add items." : ""}</p></div>`;
 
   if (isGrocery) html += alcoholCard(g.receipts);
+  if (isGrocery) html += wasteCard(g.receipts);
 
   // Trend by type
   if (g.trendKeys.length) {
@@ -2202,7 +2204,125 @@ async function openDetail(id) {
   }
 }
 
+// ── Food waste: how much of a grocery item was thrown out (none, ¼, ½, ¾ or all) and what that cost
+
+const WASTE_STEPS = [[0, "None"], [0.25, "¼"], [0.5, "½"], [0.75, "¾"], [1, "All"]];
+const NOT_FOOD = new Set(["household", "bags"]);
+/** Grocery food (not paper towels or bag fees) can be marked as wasted. */
+function canWaste(i, r) {
+  if (!have.waste || isReturnRow(r)) return false;
+  const p = itemPlace(i, r);
+  return p.cat === "grocery" && !NOT_FOOD.has(p.type) && Number(i.total_price) > 0;
+}
+const wastedOf = (i) => Math.min(1, Math.max(0, Number(i.wasted) || 0));
+const wasteValue = (i) => Math.round(wastedOf(i) * (Number(i.total_price) || 0) * 100) / 100;
+const wasteLabel = (f) => (WASTE_STEPS.find(([v]) => Math.abs(v - f) < 0.01) || [0, `${Math.round(f * 100)}%`])[1];
+function wasteControl(i) {
+  const f = wastedOf(i);
+  return `<div class="waste-row" data-waste-row="${esc(i.id)}">
+    <span class="small ${f ? "waste-on" : "muted"}">${icon("trash")} Wasted</span>
+    <div class="waste-steps">${WASTE_STEPS.map(([v, t]) => `<button type="button" class="${Math.abs(v - f) < 0.01 ? "on" : ""}" data-action="waste-set" data-id="${esc(i.id)}" data-f="${v}" aria-label="Wasted ${t === "None" ? "none" : t}">${t}</button>`).join("")}</div>
+    ${f ? `<span class="small num waste-on">−${money(wasteValue(i))}</span>` : ""}</div>`;
+}
+async function setWaste(id, f) {
+  const i = state.items.find((x) => x.id === id);
+  if (!i || !have.waste) return;
+  const before = { wasted: i.wasted, wasted_at: i.wasted_at, wasted_by: i.wasted_by };
+  const patch = f > 0 ? { wasted: f, wasted_at: new Date().toISOString(), wasted_by: prefs.name || null } : { wasted: null, wasted_at: null, wasted_by: null };
+  Object.assign(i, patch);
+  refreshWasteViews(id);
+  const { error } = await sb.from("receipt_items").update(patch).eq("id", id);
+  if (error) {
+    Object.assign(i, before);
+    refreshWasteViews(id);
+    toast(/wasted/.test(error.message || "") ? "Run waste.sql in Supabase first (see the setup steps)." : `Couldn't save: ${error.message}`);
+    return;
+  }
+  saveCache();
+  toast(f > 0 ? `Marked ${wasteLabel(f)} wasted (${money(wasteValue(i))})` : "Not wasted");
+}
+function refreshWasteViews(id) {
+  const i = state.items.find((x) => x.id === id);
+  document.querySelectorAll(`[data-waste-row="${CSS.escape(id)}"]`).forEach((el) => { el.outerHTML = wasteControl(i); });
+  if (state.tab === "insights" && state.insight === "groceries") { if (sheet.hidden) render(); else state.pendingRender = true; }
+}
+
+/** A list of recent groceries to mark what was thrown out. */
+function openWasteLog() {
+  const since = new Date(); since.setDate(since.getDate() - 45);
+  const receipts = state.receipts.filter((r) => fromDay(r.date) >= startOfDay(since) && !isReturnRow(r)).sort(byNewest);
+  const groups = receipts.map((r) => ({ r, items: state.items.filter((i) => i.receipt_id === r.id && canWaste(i, r)) })).filter((g) => g.items.length);
+  openSheet(`<div class="inner">
+    <div class="sheet-bar"><span></span><h2>Mark wasted food</h2><button class="link" data-action="close">Done</button></div>
+    <p class="small muted" style="margin:0 4px 12px">Groceries from the last 45 days. For anything that went bad or got thrown out, pick how much: ¼, ½, ¾ or All. It saves right away for both of you. Pick <b>None</b> to undo.</p>
+    ${groups.length ? groups.map(({ r, items }) => `<div class="section-title">${esc(storeName(r))} · ${fmtShort(fromDay(r.date))}</div>
+      <div class="card">${items.map((i) => `<div class="row" style="padding:4px 0 0"><span class="desc">${esc(i.description)}</span><span class="num">${money(i.total_price)}</span></div>${wasteControl(i)}`).join("")}</div>`).join("")
+      : `<div class="card empty">${icon("cart")}<h3>No grocery items in the last 45 days</h3><p class="muted small">Only grocery receipts with item details can be marked. Open a receipt and tap Edit to add items.</p></div>`}
+  </div>`);
+}
+
+/** Groceries tab: what was thrown out, and what it cost. */
+function wasteCard(receipts) {
+  if (!have.waste) return `<div class="card"><h2>Food waste</h2><p class="small muted" style="margin:0">One setup step: in Supabase, open <b>SQL Editor</b>, paste the file <b>waste.sql</b> and click <b>Run</b>. Then you can mark food that went to waste.</p></div>`;
+  const byId = new Map(receipts.map((r) => [r.id, r]));
+  const food = state.items.filter((i) => byId.has(i.receipt_id) && canWaste(i, byId.get(i.receipt_id)));
+  const wasted = food.filter((i) => wastedOf(i) > 0);
+  const foodSpend = food.reduce((a, i) => a + (Number(i.total_price) || 0), 0);
+  const lost = wasted.reduce((a, i) => a + wasteValue(i), 0);
+  let html = `<div class="card"><div class="row"><h2 style="margin:0">Food waste</h2><button class="btn small-btn" data-action="waste-log">${icon("trash")} Mark wasted food</button></div>`;
+  if (!wasted.length) {
+    return html + `<p class="small muted" style="margin:10px 0 0">Nothing marked yet. When food goes bad or gets thrown out, tap <b>Mark wasted food</b> (or open the receipt) and pick how much: ¼, ½, ¾ or All. Track It works out what it cost.</p></div>`;
+  }
+  const pct = foodSpend > 0 ? (lost / foodSpend) * 100 : 0;
+  const portions = wasted.reduce((a, i) => a + wastedOf(i), 0);
+  html += `<div class="tiles" style="margin:12px 0 4px">
+      <div class="tile"><span>Thrown out</span><b>${money(lost)}</b></div>
+      <div class="tile"><span>Of food bought</span><b>${pct < 1 && pct > 0 ? "<1" : Math.round(pct)}%</b></div>
+      <div class="tile"><span>Items</span><b>${wasted.length}</b></div>
+      <div class="tile"><span>Whole items' worth</span><b>${portions % 1 ? portions.toFixed(2).replace(/0$/, "") : portions}</b></div>
+    </div>`;
+  // By food type
+  const byType = {};
+  for (const i of wasted) { const t = itemPlace(i, byId.get(i.receipt_id)).type; const k = FOOD_GROUPS[t] ? t : "other"; byType[k] = (byType[k] || 0) + wasteValue(i); }
+  const keys = Object.keys(byType).sort((a, b) => byType[b] - byType[a]);
+  html += `<div class="section-sub">By food type</div>${keys.map((k) => {
+    const p = lost > 0 ? (byType[k] / lost) * 100 : 0;
+    return `<div style="margin-bottom:10px"><div class="row"><span><i class="swatch" style="background:${FOOD_GROUPS[k].color}"></i>${FOOD_GROUPS[k].title}</span><span class="num"><b>${money(byType[k])}</b> <span class="muted small">${Math.round(p)}%</span></span></div>
+      <div class="bar thin"><i style="width:${p}%;background:${FOOD_GROUPS[k].color}"></i></div></div>`;
+  }).join("")}`;
+  // Most wasted
+  const byName = new Map();
+  for (const i of wasted) {
+    const key = String(i.description || "").trim().toLowerCase();
+    const v = byName.get(key) || { name: String(i.description || "").trim(), times: 0, value: 0, amounts: [] };
+    v.times++; v.value += wasteValue(i); v.amounts.push(wasteLabel(wastedOf(i)));
+    byName.set(key, v);
+  }
+  const top = [...byName.values()].sort((a, b) => b.value - a.value).slice(0, 8);
+  html += `<div class="section-sub">Most wasted</div>${top.map((v) => `<div class="row" style="padding:5px 0"><span><span class="desc">${esc(v.name)}</span>
+    <div class="small muted">${v.times} ${v.times === 1 ? "time" : "times"} · ${v.amounts.slice(0, 4).join(", ")}${v.amounts.length > 4 ? "…" : ""}</div></span><span class="num waste-on">${money(v.value)}</span></div>`).join("")}`;
+  // Last 6 months
+  const now = new Date();
+  const trend = [];
+  for (let k = 5; k >= 0; k--) {
+    const m = addMonths(startOfMonth(now), -k);
+    let v = 0;
+    for (const i of state.items) {
+      if (!(wastedOf(i) > 0)) continue;
+      const r = state.receipts.find((x) => x.id === i.receipt_id);
+      if (r && canWaste(i, r) && sameMonth(fromDay(r.date), m)) v += wasteValue(i);
+    }
+    trend.push({ month: m, parts: { waste: v } });
+  }
+  if (trend.some((t) => t.parts.waste > 0)) html += `<div class="section-sub">Last 6 months</div>${stackedBars(trend, ["waste"], () => "var(--red)", "Value of food thrown out each month")}`;
+  html += `<p class="small muted" style="margin:8px 0 0">Counted by when the food was bought. Cost = the item's price × how much was thrown out.</p></div>`;
+  return html;
+}
+
 function detailItems(receiptId) {
+  return `<div id="d-items">${detailItemsInner(receiptId)}</div>`;
+}
+function detailItemsInner(receiptId) {
   const items = state.items.filter((i) => i.receipt_id === receiptId);
   if (!items.length) return "";
   const r = state.receipts.find((x) => x.id === receiptId);
@@ -2215,8 +2335,9 @@ function detailItems(receiptId) {
     const ret = back.get(i.id);
     const retDate = ret && state.receipts.find((x) => x.id === ret.receipt_id)?.date;
     return `<div class="row ${ret ? "returned" : ""}" style="padding:5px 0"><span><i class="swatch" style="background:${f.color}"></i><span class="desc">${esc(i.description)}</span>
-      <span class="muted small">· ${f.title}${moved ? ` · counts in ${esc(CATEGORIES[moved].title)}` : ""}</span>${ret ? ` <span class="ret-tag">${icon("undo")} Returned${retDate ? ` ${fmtShort(fromDay(retDate))}` : ""}</span>` : ""}</span><span class="num">${money(i.total_price)}</span></div>`;
-  }).join("")}</div>`;
+      <span class="muted small">· ${f.title}${moved ? ` · counts in ${esc(CATEGORIES[moved].title)}` : ""}</span>${ret ? ` <span class="ret-tag">${icon("undo")} Returned${retDate ? ` ${fmtShort(fromDay(retDate))}` : ""}</span>` : ""}</span><span class="num">${money(i.total_price)}</span></div>
+      ${r && canWaste(i, r) ? wasteControl(i) : ""}`;
+  }).join("")}${r && items.some((i) => canWaste(i, r)) ? `<p class="small muted" style="margin:8px 0 0">Threw some of it out? Tap <b>Wasted</b> under the item and pick how much.</p>` : ""}</div>`;
 }
 
 
@@ -3213,6 +3334,8 @@ document.addEventListener("click", (event) => {
     case "insight-period": state.insightPeriod = el.dataset.period; render(); break;
     case "vendor-filter": state.vendorFilter = el.dataset.filter; render(); break;
     case "vendor": openVendor(el.dataset.vendor); break;
+    case "waste-set": setWaste(el.dataset.id, Number(el.dataset.f)); break;
+    case "waste-log": openWasteLog(); break;
     case "remove-item": {
       const idx = Number(el.dataset.idx);
       if (draft?.items?.[idx]) draft.items[idx].removed = true;

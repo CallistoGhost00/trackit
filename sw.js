@@ -1,6 +1,6 @@
 // Keeps the app's own files on the phone so it opens instantly.
 // Always tries the internet first, so updates show up on the next open.
-const CACHE = "trackit-v28";
+const CACHE = "trackit-v29";
 const SHELL = [
   "./",
   "./index.html",
