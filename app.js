@@ -2,7 +2,7 @@ import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { CONFIG } from "./config.js";
 import { CURRENCIES, isSupported, symbolFor, formatIn, detectCurrency, rateToUSD } from "./currency.js";
 import { HOME_KINDS, HOME_KEYS, homeTotals, isPepco, isRentStatement, parsePepco, parseRentStatement } from "./home.js";
-import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName, mostlyShopping, travelKind, LIQUOR_STORE, alcoholKind, ALCOHOL_TYPES, findBagFees, isBagFee, HOME_GOODS, classifyClothing, classifyHouseware, classifyFood, rideService, parseRide, scrubRideAddresses, carKind, CAR_TYPES } from "./parser.js";
+import { parseReceipt, guessCategory, knownMerchant, parseItems, classifyItem, typesFor, FOOD_GROUPS, messageHints, deliveryOrder, isAmazon, parseAmazon, amazonCategory, parseWegmans, expandGroceryName, mostlyShopping, travelKind, LIQUOR_STORE, alcoholKind, ALCOHOL_TYPES, findBagFees, isBagFee, isCoupon, HOME_GOODS, classifyClothing, classifyHouseware, classifyFood, rideService, parseRide, scrubRideAddresses, carKind, CAR_TYPES } from "./parser.js";
 import { clean, riskyDocument } from "./privacy.js";
 import { readReturn, findPurchase, confidentMatch, matchItems, sameStore } from "./returns.js";
 
@@ -59,6 +59,7 @@ const state = {
   receipts: [],
   items: [],
   budgets: {},
+  monthPick: (() => { try { return new Set(JSON.parse(localStorage.getItem("rk-month-pick") || "[]")); } catch { return new Set(); } })(),
   insight: "month", // month | rent | rides | restaurants | groceries | houseware | shopping | pharmacy | vendors
   receiptsView: "list", // list | photos | inbox
   inbox: [],
@@ -1103,12 +1104,14 @@ function itemStats(category, period) {
   const here = (i) => byId.has(i.receipt_id) && itemPlace(i, byId.get(i.receipt_id)).cat === category;
   const items = state.items.filter((i) => here(i) && fromDay(byId.get(i.receipt_id).date) >= from);
   const withItems = new Set(items.map((i) => i.receipt_id)).size;
-  const typeOf = (i) => { const t = itemPlace(i, byId.get(i.receipt_id)).type; return types[t] ? t : "other"; };
+  const typeOf = (i) => { const t = itemPlace(i, byId.get(i.receipt_id)).type; if (Number(i.total_price) < 0 && !isReturnRow(byId.get(i.receipt_id))) return "coupons"; return types[t] ? t : "other"; };
 
   const byType = {};
   for (const i of items) byType[typeOf(i)] = (byType[typeOf(i)] || 0) + Number(i.total_price || 0);
-  const groups = Object.entries(byType).map(([key, total]) => ({ key, total })).filter((g) => Math.abs(g.total) >= 0.005).sort((a, b) => b.total - a.total);
+  const groups = Object.entries(byType).filter(([key]) => key !== "coupons").map(([key, total]) => ({ key, total })).filter((g) => Math.abs(g.total) >= 0.005).sort((a, b) => b.total - a.total);
   const itemSpend = groups.reduce((s, g) => s + g.total, 0);
+  const couponLines = items.filter((i) => typeOf(i) === "coupons");
+  const saved = -couponLines.reduce((s, i) => s + Number(i.total_price || 0), 0);
 
   const vendorMap = new Map();
   for (const r of receipts) {
@@ -1121,6 +1124,7 @@ function itemStats(category, period) {
 
   const itemMap = new Map();
   for (const i of items) {
+    if (typeOf(i) === "coupons") continue;
     const key = String(i.description || "").trim().toLowerCase();
     if (!key) continue;
     const r = byId.get(i.receipt_id);
@@ -1149,7 +1153,7 @@ function itemStats(category, period) {
 
   return {
     types, monthTotal: sum(thisMonth), ytdTotal: sum(ytd), allTotal: sum(all), year,
-    ytdTrips: ytd.filter((r) => !isReturnRow(r)).length, receipts, withItems, groups, itemSpend, vendors, topItems, recent, trend, trendKeys,
+    ytdTrips: ytd.filter((r) => !isReturnRow(r)).length, receipts, withItems, groups, itemSpend, saved, coupons: couponLines.length, vendors, topItems, recent, trend, trendKeys,
     periodTotal: sum(receipts), itemCount: items.length,
   };
 }
@@ -1261,9 +1265,17 @@ function renderMonthInsights() {
     <strong>${fmtMonth(month)}</strong>
     <button class="round" data-action="month" data-step="1" aria-label="Next month" ${s.isCurrent ? "disabled" : ""}>${icon("right")}</button>
   </div>`;
+  const rows = [{ key: "home", title: "Rent &amp; bills", icon: "building", color: "var(--accent)", total: home }]
+    .concat(CATEGORY_KEYS.map((c) => ({ key: c, title: esc(CATEGORIES[c].title), icon: CATEGORIES[c].icon, color: CATEGORIES[c].color, total: s.byCat[c] || 0 })))
+    .filter((r) => Math.abs(r.total) >= 0.005).sort((a, b) => b.total - a.total);
+  const picked = rows.filter((r) => state.monthPick.has(r.key));
+  const pickedTotal = Math.round(picked.reduce((a, r) => a + r.total, 0) * 100) / 100;
   html += `<div class="card hero"><div class="muted small">${s.isCurrent ? `Everything in ${name} so far` : `Everything in ${name}`}</div>
     <div class="big">${money(total)}</div>
     <div class="small muted">Receipts ${money(s.spent)} + Rent &amp; bills ${money(home)}</div>
+    ${picked.length ? `<div class="pick-sum"><div class="row"><span class="small"><b>Selected</b> (${picked.length})</span><button class="link small" data-action="month-pick-clear">Clear</button></div>
+      <div class="pick-big">${money(pickedTotal)} <span class="small muted">${total > 0 ? `${Math.round((pickedTotal / total) * 100)}% of everything` : ""}</span></div>
+      <div class="small muted">${picked.map((r) => r.title).join(" + ")}</div></div>` : ""}
     ${s.isCurrent && !billsIn(month).some((b) => b.source === "rent") ? `<div class="small muted" style="margin-top:6px">${name}'s rent statement isn't added yet. Add it on the Rent tab.</div>` : ""}`;
   if (s.isCurrent && prev.length) {
     const then = prev[Math.min(s.lastDay, prevDays) - 1] || 0;
@@ -1283,14 +1295,13 @@ function renderMonthInsights() {
   html += `<div class="card"><h2>Running total</h2>${runningChart(cur, prev, s.daysInMonth, rentBill ? billDay(rentBill, month) : 0)}
     <div class="legend"><span><i style="background:var(--accent)"></i>${name}</span><span><i style="background:var(--muted)"></i>${fmtMonth(prevMonth).split(" ")[0]}</span></div></div>`;
 
-  const rows = [{ title: "Rent &amp; bills", icon: "building", color: "var(--accent)", total: home }]
-    .concat(CATEGORY_KEYS.map((c) => ({ title: esc(CATEGORIES[c].title), icon: CATEGORIES[c].icon, color: CATEGORIES[c].color, total: s.byCat[c] || 0 })))
-    .filter((r) => Math.abs(r.total) >= 0.005).sort((a, b) => b.total - a.total);
-  html += `<div class="card"><h2>What it's made of</h2>${rows.map((r) => {
+  html += `<div class="card"><div class="row"><h2 style="margin:0">What it's made of</h2>${rows.length > 1 ? `<button class="link small" data-action="month-pick-all">${picked.length === rows.length ? "Clear all" : "Select all"}</button>` : ""}</div>
+    <p class="small muted" style="margin:4px 0 12px">Tap any rows to add them up. The total shows at the top.</p>${rows.map((r) => {
     const pct = total > 0 ? Math.max(0, (r.total / total) * 100) : 0;
-    return `<div class="cat-row"><div class="row"><span class="cat-name" style="color:${r.color}">${icon(r.icon)}${r.title}</span>
+    const on = state.monthPick.has(r.key);
+    return `<button class="cat-row pick-row ${on ? "on" : ""}" data-action="month-pick" data-key="${r.key}" aria-pressed="${on}"><div class="row"><span class="cat-name" style="color:${r.color}"><i class="pick-box">${on ? icon("check") : ""}</i>${icon(r.icon)}${r.title}</span>
       <span class="num"><b>${money(r.total)}</b> <span class="muted small">${Math.round(pct)}%</span></span></div>
-      <div class="bar thin"><i style="width:${pct}%;background:${r.color}"></i></div></div>`;
+      <div class="bar thin"><i style="width:${pct}%;background:${r.color}"></i></div></button>`;
   }).join("")}</div>`;
 
   const trend = [];
@@ -1766,6 +1777,9 @@ function renderItemInsights(category) {
       <span class="num"><b>${money(grp.total)}</b> <span class="muted small">${pct.toFixed(0)}%</span></span></div>
       <div class="bar thin"><i style="width:${pct}%;background:${f.color}"></i></div></div>`;
   }
+  if (g.coupons) html += `<div class="row util-head"><span><i class="swatch" style="background:${COUPON_COLOR}"></i><b>Saved with coupons &amp; discounts</b></span>
+      <span class="num"><b style="color:${COUPON_COLOR}">−${money(g.saved)}</b> <span class="muted small">${g.coupons} ${g.coupons === 1 ? "coupon" : "coupons"}</span></span></div>
+      <p class="small muted" style="margin:2px 0 8px">The amounts above are before coupons. You paid ${money(g.itemSpend - g.saved)} for these items.</p>`;
   html += `<p class="small muted" style="margin:6px 0 0">${g.withItems} of ${g.receipts.length} ${word} ${g.receipts.length === 1 ? "receipt has" : "receipts have"} item details.
     ${g.withItems < g.receipts.length ? "Receipts without items aren't in this breakdown. Open one and tap Edit to add items." : ""}</p></div>`;
 
@@ -2142,14 +2156,19 @@ function itemsEditor(d) {
         ${it.seller ? `<div class="small muted">Sold by ${esc(it.seller)}</div>` : ""}
         ${d.isReturn && it.matchName ? `<div class="small match">${icon("undo")} Matches ${esc(it.matchName)}</div>` : d.isReturn && d.returnOf ? `<div class="small muted">Not matched to an item on the purchase</div>` : ""}
         ${types ? `<select data-item-type="${i}" aria-label="${isGrocery ? "Food type" : "Houseware type"}">${options(it.item_type)}</select>` : ""}</div>
-      <span class="num">${d.isReturn ? "−" : ""}${formatIn(it.total_price, d.currency || "USD")}</span>
+      ${types && !d.isReturn ? `<div class="item-price-edit">
+        <span class="sign ${Number(it.total_price) < 0 ? "neg" : ""}">${Number(it.total_price) < 0 ? "−" : ""}${esc(symbolFor(d.currency || "USD"))}</span><input data-item-price="${i}" inputmode="decimal" aria-label="Price of ${esc(it.description)}" value="${Math.abs(Number(it.total_price) || 0).toFixed(2)}">
+        <button type="button" class="coupon-toggle ${it.item_type === "coupons" ? "on" : ""}" data-action="toggle-coupon" data-idx="${i}" aria-pressed="${it.item_type === "coupons"}">${icon("ticket")} Coupon</button></div>`
+        : `<span class="num">${d.isReturn ? "−" : ""}${formatIn(it.total_price, d.currency || "USD")}</span>`}
       <button type="button" class="item-x" data-action="remove-item" data-idx="${i}" aria-label="Remove item">${icon("x")}</button>
     </div>`).join("")}
       <div class="item-add"><input id="f-new-item" placeholder="Add an item" autocapitalize="sentences">
         <span class="prefix">${esc(symbolFor(d.currency || "USD"))}</span><input id="f-new-price" inputmode="decimal" placeholder="0.00">
         <button type="button" class="link" data-action="add-item">Add</button></div>
+      ${types && !d.isReturn ? `<div class="coupon-add"><button type="button" class="btn small-btn" data-action="add-coupon">${icon("ticket")} Add coupon</button>
+        <span class="small muted">Type its name and amount in the box above first, or tap to add one and fill it in.</span></div>` : ""}
     </div>
-    <p class="footnote">${items.length ? `Items add up to ${formatIn(itemsTotal, d.currency || "USD")}. ` : ""}${types ? `${isGrocery ? "Food types" : "Types"} are guessed from the item names. Change any that look wrong, or remove lines that aren't items.` : "Remove any lines that aren't items."}${others.length ? ` To count an item somewhere else (a sweater bought at Costco goes in Shopping), pick it under <b>Counts in…</b> in its list.` : ""}</p>`;
+    <p class="footnote">${items.length ? `Items add up to ${formatIn(itemsTotal, d.currency || "USD")}${items.some((x) => x.item_type === "coupons") ? `, after ${formatIn(-items.filter((x) => x.item_type === "coupons").reduce((a, x) => a + Number(x.total_price || 0), 0), d.currency || "USD")} in coupons` : ""}. ` : ""}${types && !d.isReturn ? "Tap a price to fix it. Tap <b>Coupon</b> on any line that is a coupon or discount, and it becomes a negative amount. " : ""}${types ? `${isGrocery ? "Food types" : "Types"} are guessed from the item names. Change any that look wrong, or remove lines that aren't items.` : "Remove any lines that aren't items."}${others.length ? ` To count an item somewhere else (a sweater bought at Costco goes in Shopping), pick it under <b>Counts in…</b> in its list.` : ""}</p>`;
 }
 
 function refreshItemsEditor() {
@@ -2206,6 +2225,7 @@ async function openDetail(id) {
 
 // ── Food waste: how much of a grocery item was thrown out (none, ¼, ½, ¾ or all) and what that cost
 
+const COUPON_COLOR = "#2e9e6a";
 const WASTE_STEPS = [[0, "None"], [0.25, "¼"], [0.5, "½"], [0.75, "¾"], [1, "All"]];
 const NOT_FOOD = new Set(["household", "bags"]);
 /** Grocery food (not paper towels or bag fees) can be marked as wasted. */
@@ -3336,10 +3356,44 @@ document.addEventListener("click", (event) => {
     case "vendor": openVendor(el.dataset.vendor); break;
     case "waste-set": setWaste(el.dataset.id, Number(el.dataset.f)); break;
     case "waste-log": openWasteLog(); break;
+    case "month-pick": {
+      const k = el.dataset.key;
+      if (state.monthPick.has(k)) state.monthPick.delete(k); else state.monthPick.add(k);
+      try { localStorage.setItem("rk-month-pick", JSON.stringify([...state.monthPick])); } catch { /* fine */ }
+      render(); break;
+    }
+    case "month-pick-clear": case "month-pick-all": {
+      const keys = [...document.querySelectorAll("[data-action=month-pick]")].map((b) => b.dataset.key);
+      const all = el.dataset.action === "month-pick-all" && !keys.every((k) => state.monthPick.has(k));
+      state.monthPick = new Set(all ? keys : []);
+      try { localStorage.setItem("rk-month-pick", JSON.stringify([...state.monthPick])); } catch { /* fine */ }
+      render(); break;
+    }
     case "remove-item": {
       const idx = Number(el.dataset.idx);
       if (draft?.items?.[idx]) draft.items[idx].removed = true;
       refreshItemsEditor();
+      break;
+    }
+    case "toggle-coupon": {
+      const it = draft?.items?.[Number(el.dataset.idx)];
+      if (!it) break;
+      const v = Math.abs(Number(it.total_price) || 0);
+      if (it.item_type === "coupons") { it.item_type = classifyItem(it.description, draft.category); if (it.item_type === "coupons") it.item_type = "other"; it.total_price = v; }
+      else { it.item_type = "coupons"; it.total_price = -v; }
+      refreshItemsEditor();
+      break;
+    }
+    case "add-coupon": {
+      if (!draft) break;
+      const name = $("#f-new-item")?.value.trim() || "Coupon";
+      const price = Math.abs(parseAmount($("#f-new-price")?.value) || 0);
+      draft.items ||= [];
+      draft.items.push({ description: name, quantity: null, total_price: -price, item_type: "coupons" });
+      refreshItemsEditor();
+      const last = document.querySelectorAll("#f-items [data-item-price]");
+      const box = last[last.length - 1];
+      if (box && !price) { box.value = ""; box.focus(); }
       break;
     }
     case "add-item": {
@@ -3347,7 +3401,8 @@ document.addEventListener("click", (event) => {
       const price = parseAmount($("#f-new-price")?.value);
       if (!name || !draft) { $("#f-new-item")?.focus(); break; }
       draft.items ||= [];
-      draft.items.push({ description: name, quantity: null, total_price: price || 0, item_type: classifyItem(name, draft.category) });
+      const type = (price || 0) < 0 ? "coupons" : classifyItem(name, draft.category);
+      draft.items.push({ description: name, quantity: null, total_price: type === "coupons" ? -Math.abs(price || 0) : price || 0, item_type: type });
       refreshItemsEditor();
       $("#f-new-item")?.focus();
       break;
@@ -3361,6 +3416,12 @@ document.addEventListener("click", (event) => {
 
 sheet.addEventListener("input", (event) => {
   if (["f-total", "f-rate"].includes(event.target.id)) updateUSD();
+  const pi = event.target.dataset?.itemPrice;
+  if (pi != null && draft?.items?.[Number(pi)]) {
+    const it = draft.items[Number(pi)];
+    const v = Math.abs(parseAmount(event.target.value) || 0);
+    it.total_price = it.item_type === "coupons" ? -v : v;
+  }
 });
 
 sheet.addEventListener("change", (event) => {
@@ -3379,7 +3440,15 @@ sheet.addEventListener("change", (event) => {
   }
   if (t.id === "f-date" && draft && ($("#f-cur")?.value || "USD") !== "USD") fetchRateForEditor();
   const idx = event.target.dataset?.itemType;
-  if (idx != null && draft?.items?.[Number(idx)]) draft.items[Number(idx)].item_type = event.target.value;
+  if (idx != null && draft?.items?.[Number(idx)]) {
+    const it = draft.items[Number(idx)];
+    const was = it.item_type;
+    it.item_type = event.target.value;
+    const v = Math.abs(Number(it.total_price) || 0);
+    if (it.item_type === "coupons" && !draft.isReturn) it.total_price = -v;
+    else if (was === "coupons") it.total_price = v;
+    if ((it.item_type === "coupons") !== (was === "coupons")) refreshItemsEditor();
+  }
 });
 
 $("#pick-camera").addEventListener("change", (e) => (partTarget ? addParts([...(e.target.files || [])]) : handlePhoto(e.target.files?.[0])));
@@ -3509,6 +3578,16 @@ function finishReading(d, text, rawTotal) {
 
 /** Bag fees get their own type, and on grocery receipts clothes and home goods count where they belong. */
 function sortBagsAndMovedItems(d, text) {
+  // Coupons and discounts: their own type, and always taken off (negative).
+  if (!d.isReturn && (typesFor(d.category) || d.keepItems)) {
+    for (const it of (d.items || []).filter((i) => !i.removed)) {
+      const price = Number(it.total_price) || 0;
+      if (it.item_type === "coupons" || isCoupon(it.description) || (price < 0 && !/return|refund/i.test(it.description || ""))) {
+        it.item_type = "coupons";
+        it.total_price = -Math.abs(price);
+      }
+    }
+  }
   if (["grocery", "shopping", "restaurant", "delivery"].includes(d.category)) {
     const live = (d.items || []).filter((i) => !i.removed);
     for (const it of live) if (isBagFee(it.description)) it.item_type = "bags";

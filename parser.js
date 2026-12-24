@@ -310,6 +310,7 @@ export const FOOD_GROUPS = {
   drinks: { title: "Drinks", color: "#cf7d45" },
   alcohol: { title: "Beer, Wine & Liquor", color: "#7a2e4a" },
   bags: { title: "Bag Fees", color: "#a3a18a" },
+  flowers: { title: "Flowers & Plants", color: "#d0679b" },
   deli: { title: "Deli & Prepared", color: "#8d6e5a" },
   household: { title: "Household & Personal", color: "#7d86b0" },
   other: { title: "Other Food", color: "#9b9085" },
@@ -342,6 +343,10 @@ const FOOD_WORDS = {
     "deodorant", "razor", "sponge", "ziploc", "zip bag", "pet food", "dog food", "cat food", "litter", "vitamin", "medicine",
     "bottle deposit"],
   bags: BAG_WORDS,
+  flowers: ["flowers", "flower", "bouquet", "roses", "dozen roses", "rose bouquet", "tulips", "lilies", "lily", "orchid", "orchids", "sunflowers",
+    "carnations", "peonies", "peony", "hydrangea", "daisies", "alstroemeria", "chrysanthemum", "mums", "poinsettia",
+    "floral", "florist", "greenery", "eucalyptus", "stems", "potted plant", "house plant", "houseplant", "plants", "succulent",
+    "succulents", "fern", "bonsai", "flower pot", "plant pot", "potting soil", "wreath", "christmas tree", "amaryllis", "gerbera", "baby's breath"],
 };
 
 export function classifyFood(description) {
@@ -626,6 +631,7 @@ export function typesFor(category) {
 
 /** Sorts one line item into the types for its category. */
 export function classifyItem(description, category) {
+  if (isCoupon(description)) return "coupons";
   if (category === "grocery") return classifyFood(description);
   if (category === "houseware") return classifyHouseware(description);
   if (category === "shopping" || category === "clothing") return classifyClothing(description);
@@ -642,7 +648,13 @@ export function parseItems(rawLines) {
   const items = [];
   for (const raw of rawLines) {
     const line = raw.trim();
-    if (!line || NOT_ITEMS.test(line)) continue;
+    if (!line) continue;
+    // Coupons and discounts stay, as negative lines ("MFR COUPON 1.00-", "Digital Coupon -$2.00").
+    if (isCoupon(line) && !/total|you saved|saved today|savings (summary|this trip)|balance|points|rewards? (balance|earned)/i.test(line)) {
+      const c = line.match(/^(.*?[A-Za-z].*?)\s+(-|−)?\s?\$?(\d{1,4}\.\d{2})\s*(-|CR)?\s*[A-Z]{0,2}$/i);
+      if (c && Number(c[3]) > 0) { items.push({ description: c[1].replace(/\s{2,}/g, " ").trim(), total_price: -Number(c[3]), quantity: null, coupon: true }); continue; }
+    }
+    if (NOT_ITEMS.test(line)) continue;
     const m = line.match(/^(.*?[A-Za-z].*?)\s+\$?(\d{1,4}\.\d{2})\s*-?\s*[A-Z]{0,2}$/);
     if (!m) continue;
     const description = m[1].replace(/^\d{4,}\s+/, "").replace(/\s{2,}/g, " ").trim();
@@ -1000,4 +1012,15 @@ export function parseWegmans(text) {
   const sum = items.reduce((s, i) => s + i.total_price, 0) + (tax || 0);
   const checks = total != null && items.length > 0 && Math.abs(sum - total) < 0.015;
   return { total, tax, date, items, checks };
+}
+
+
+// ── Coupons and discounts: their own line type everywhere items are kept, always a negative amount.
+export const COUPON_TYPE = { title: "Coupons", color: "#2e9e6a" };
+for (const t of [FOOD_GROUPS, HOUSE_TYPES, CLOTHING_TYPES, PHARMACY_TYPES, TRAVEL_TYPES, CAR_TYPES]) t.coupons = COUPON_TYPE;
+const COUPON_WORDS = /\b(coupons?|cpn|e-?coupon|digital (coupon|deal)|mfr|mfg|manufacturer|store coupon|discount|disc\b|promo|promotion|savings?|you saved|instant savings|markdown|rebate|bonus buy|club (price|card|savings)|member (savings|price|discount)|loyalty|reward|price (adj|adjustment|match)|employee discount|voucher|bogo|buy one get)|\d+% off|\$?\d+(\.\d\d)? off\b/i;
+/** A coupon or discount line: "MFR COUPON", "Instant Savings", "$2 OFF", "Shoppers Club savings". */
+export function isCoupon(description) {
+  const d = String(description || "");
+  return COUPON_WORDS.test(d) && !/coupon book|discount tire|savings bond|reward card purchase/i.test(d);
 }

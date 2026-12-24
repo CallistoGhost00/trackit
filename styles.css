@@ -455,3 +455,25 @@ select#f-cur { text-align: right; text-align-last: right; appearance: none; -web
 .small-btn { padding: 7px 12px; font-size: 13px; min-height: 0; width: auto; }
 .small-btn .i { width: 15px; height: 15px; }
 .section-sub { font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 16px 0 8px; }
+
+/* Coupons: editable prices in the item list */
+.item-price-edit { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; max-width: 46%; }
+.item-price-edit .sign { font-size: 15px; color: var(--muted); }
+.item-price-edit .sign.neg { color: #2e9e6a; font-weight: 600; }
+.item-price-edit input { width: 76px; text-align: right; font: inherit; font-variant-numeric: tabular-nums; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg, transparent); color: var(--text); }
+.coupon-toggle { border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 12px; padding: 4px 8px; border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; }
+.coupon-toggle .i { width: 13px; height: 13px; }
+.coupon-toggle.on { background: #2e9e6a; border-color: #2e9e6a; color: #fff; }
+.coupon-add { display: flex; align-items: center; gap: 10px; padding: 10px 16px 14px; }
+.coupon-add .small-btn { white-space: nowrap; flex: none; background: #2e9e6a; color: #fff; }
+
+/* This month: pick rows to add up */
+.pick-row { display: block; width: 100%; text-align: left; background: transparent; border: 0; padding: 8px 10px; margin: 0 -10px 4px; border-radius: 12px; color: inherit; font: inherit; width: calc(100% + 20px); }
+.pick-row.on { background: var(--fill); }
+.pick-box { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border: 2px solid var(--line); border-radius: 6px; margin-right: 8px; flex: none; }
+.pick-row.on .pick-box { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
+.pick-box .i { width: 14px; height: 14px; }
+.pick-sum { margin-top: 12px; padding: 10px 12px; border-radius: 12px; background: rgba(0,0,0,.22); }
+.pick-sum .link { color: var(--pop, #FFC801); }
+.pick-big { font-size: 24px; font-weight: 700; margin: 2px 0; }
+.link.small { font-size: 14px; background: none; border: 0; padding: 0; }
